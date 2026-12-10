@@ -17,12 +17,12 @@ make ops-contract-check OPS_CONTRACT_DICTIONARY=build-artifacts-sim/zephyr/fprim
 
 ## Changing the contract
 
-When a pull request changes an item in the manifest on purpose:
+Adding an item needs only step 1. When a pull request changes or removes an item in the manifest on purpose:
 
 1. Run `make ops-contract` and commit the new `manifest.json`.
 2. Open an issue in each mission ops repository that uses the item, so its ground tools migrate before a flight build picks up the change.
 3. Link that issue in the pull request description and add the `contract-change` label.
 
-The `ops-contract` workflow fails a pull request that changes `manifest.json` without the label or without a link to a GitHub issue in its description. Adding the label or editing the description runs it again.
+The `ops-contract` workflow fails a pull request that changes or removes a manifest item without the label, or without a link to an issue in another repository in its description. Adding the label or editing the description runs it again.
 
 To add an item, add its full name with `{}` as the value and run `make ops-contract`. A name that is not in the dictionary becomes `"MISSING"`, and the check fails until it is removed or the item exists.
