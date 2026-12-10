@@ -56,6 +56,10 @@
       "opcode": "0x10022000",
       "args": []
     },
+    "ReferenceDeployment.bootloaderTrigger.TRIGGER_BOOTLOADER": {
+      "opcode": "0x1001a000",
+      "args": []
+    },
     "ReferenceDeployment.cmdSeq.CS_RUN": {
       "opcode": "0x10006000",
       "args": [
@@ -69,11 +73,45 @@
         "string[200]"
       ]
     },
+    "ReferenceDeployment.detumbleManager.SET_MODE": {
+      "opcode": "0x1005a000",
+      "args": [
+        "enum I32 {DISABLED=0, AUTO=1}"
+      ]
+    },
     "ReferenceDeployment.downlinkDelay.DIVIDER_PRM_SET": {
       "opcode": "0x1001e000",
       "args": [
         "U16"
       ]
+    },
+    "ReferenceDeployment.face0LoadSwitch.TURN_OFF": {
+      "opcode": "0x10030001",
+      "args": []
+    },
+    "ReferenceDeployment.face1LoadSwitch.TURN_OFF": {
+      "opcode": "0x10031001",
+      "args": []
+    },
+    "ReferenceDeployment.face2LoadSwitch.TURN_OFF": {
+      "opcode": "0x10032001",
+      "args": []
+    },
+    "ReferenceDeployment.face3LoadSwitch.TURN_OFF": {
+      "opcode": "0x10033001",
+      "args": []
+    },
+    "ReferenceDeployment.face4LoadSwitch.TURN_OFF": {
+      "opcode": "0x1002f001",
+      "args": []
+    },
+    "ReferenceDeployment.face5LoadSwitch.TURN_OFF": {
+      "opcode": "0x10034001",
+      "args": []
+    },
+    "ReferenceDeployment.fsFormat.FORMAT": {
+      "opcode": "0x10078000",
+      "args": []
     },
     "ReferenceDeployment.lora.BANDWIDTH_RX_PRM_SET": {
       "opcode": "0x1001f006",
@@ -109,6 +147,14 @@
       "opcode": "0x1000a001",
       "args": []
     },
+    "ReferenceDeployment.payloadBatteryLoadSwitch.TURN_OFF": {
+      "opcode": "0x10036001",
+      "args": []
+    },
+    "ReferenceDeployment.payloadPowerLoadSwitch.TURN_OFF": {
+      "opcode": "0x10035001",
+      "args": []
+    },
     "ReferenceDeployment.payloadSeq.CS_RUN": {
       "opcode": "0x10062000",
       "args": [
@@ -121,6 +167,10 @@
       "args": [
         "string[200]"
       ]
+    },
+    "ReferenceDeployment.resetManager.COLD_RESET": {
+      "opcode": "0x10037000",
+      "args": []
     },
     "ReferenceDeployment.telemetryDelay.DIVIDER_PRM_SET": {
       "opcode": "0x10061000",
@@ -408,6 +458,16 @@
       "id": "0x1001f001",
       "type": "enum U8 {SF_7=7, SF_8=8, SF_9=9, SF_10=10}",
       "default": "Zephyr.LoRaDataRate.SF_8"
+    },
+    "ReferenceDeployment.modeManager.SafeModeEntryVoltage": {
+      "id": "0x1000a000",
+      "type": "F32",
+      "default": 6.7
+    },
+    "ReferenceDeployment.modeManager.SafeModeRecoveryVoltage": {
+      "id": "0x1000a001",
+      "type": "F32",
+      "default": 8.0
     },
     "ReferenceDeployment.telemetryDelay.DIVIDER": {
       "id": "0x10061000",

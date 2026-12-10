@@ -26,9 +26,15 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'contract-change') }}
           PR_BODY: ${{ github.event.pull_request.body }}
+          REPO: ${{ github.repository }}
         run: |
           # The PR that first adds the contract has no ground tools to migrate yet.
           git cat-file -e "$BASE_SHA:ops-contract/manifest.json" 2>/dev/null || exit 0
           git diff --quiet "$BASE_SHA...$HEAD_SHA" -- ops-contract/manifest.json && exit 0
+          # Adding an item breaks no ground tool. Only a changed or removed item needs the migration.
+          jq -en --argjson base "$(git show "$BASE_SHA:ops-contract/manifest.json")" \
+            --argjson head "$(git show "$HEAD_SHA:ops-contract/manifest.json")" \
+            '[$base | to_entries[] | .key as $kind | .value | to_entries[] | select($head[$kind][.key] != .value)] | length == 0' \
+            > /dev/null && { echo "Only additions to the ops contract"; exit 0; }
           [ "$LABELED" = true ] || { echo "::error::ops-contract/manifest.json changed: add the contract-change label (ops-contract/README.md)"; exit 1; }
-          grep -Eq 'github\.com/[^/ ]+/[^/ ]+/issues/[0-9]+' <<< "$PR_BODY" || { echo "::error::ops-contract/manifest.json changed: link the ops issue in the PR description (ops-contract/README.md)"; exit 1; }
+          grep -Eo 'github\.com/[^/ ]+/[^/ ]+/issues/[0-9]+' <<< "$PR_BODY" | grep -qv "github\.com/$REPO/issues/" || { echo "::error::ops-contract/manifest.json changed an item: link the issue in each mission ops repository that uses it (ops-contract/README.md)"; exit 1; }
