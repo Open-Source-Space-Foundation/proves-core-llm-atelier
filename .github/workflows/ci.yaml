@@ -20,9 +20,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# Fetch only the pinned submodule commits, not their history.
+# Fetch only the pinned submodule and west module commits, not their history.
 env:
   SUBMODULE_FLAGS: --depth 1 --jobs 8
+  WEST_UPDATE_FLAGS: --narrow -o=--depth=1
 
 jobs:
   # Classifies the change so the build and test jobs can skip docs-only PRs.

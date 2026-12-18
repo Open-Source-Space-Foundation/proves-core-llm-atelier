@@ -1,5 +1,5 @@
 name: Save compiler cache
-description: Print this job's ccache statistics and save the cache when the job compiled enough new objects to be worth a new entry.
+description: Print this job's ccache statistics and save the cache when enough of its compiles missed to be worth a new entry.
 
 inputs:
   key:
@@ -16,13 +16,18 @@ runs:
       shell: bash
       run: |
         ccache --show-stats
-        misses=$(ccache --print-stats | awk '$1 == "cache_miss" { print $2 }')
-        echo "misses=${misses:-0}" >> "$GITHUB_OUTPUT"
+        stat() { ccache --print-stats | awk -v name="$1" '$1 == name { print $2 }'; }
+        misses=$(stat cache_miss)
+        hits=$(($(stat direct_cache_hit) + $(stat preprocessed_cache_hit)))
+        # Worth a new entry when at least a fifth of the compiles missed.
+        if [ "$misses" -gt 0 ] && [ $((misses * 5)) -ge $((misses + hits)) ]; then
+          echo "stale=true" >> "$GITHUB_OUTPUT"
+        fi
 
     # Pushes to main always save, so pull requests start from a current cache.
     # A pull request saves its own cache only after a mostly-cold build, which
     # keeps one-file changes from filling the repository's cache quota.
-    - if: inputs.cache-hit != 'true' && (github.event_name == 'push' || steps.stats.outputs.misses >= 100)
+    - if: inputs.cache-hit != 'true' && (github.event_name == 'push' || steps.stats.outputs.stale == 'true')
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/ccache
