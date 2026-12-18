@@ -678,6 +678,9 @@ def test_safe_10_ground_safe_mode_survives_reboot_and_startup_sequence(
         )
 
 
+@pytest.mark.uart_only(
+    reason="Uplinks a sequence file, which the radio pass does not do"
+)
 def test_safe_11_exit_safe_mode_in_normal_does_not_abort_a_sequence(
     fprime_test_api: IntegrationTestAPI, start_gds, tmp_path: Path
 ):
