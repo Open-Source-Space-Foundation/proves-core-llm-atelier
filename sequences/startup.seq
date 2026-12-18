@@ -16,8 +16,5 @@ R00:00:00 ReferenceDeployment.lora.BANDWIDTH_TX_PRM_SET, BW_125_KHZ
 
 R00:00:00 ReferenceDeployment.lora.TRANSMIT ENABLED
 
-; Exit Safe Mode should turn on faces
-R00:00:00 ReferenceDeployment.modeManager.EXIT_SAFE_MODE
-
 R00:05:00 ReferenceDeployment.detumbleManager.SET_MODE, AUTO
 R03:00:00 ReferenceDeployment.detumbleManager.SET_MODE, DISABLED

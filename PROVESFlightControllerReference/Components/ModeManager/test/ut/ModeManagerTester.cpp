@@ -170,18 +170,14 @@ void ModeManagerTester ::testExitSafeModeCommand() {
 }
 
 void ModeManagerTester ::testExitSafeModeWhenAlreadyNormal() {
-    // Defined behavior: although the FPP comment says EXIT_SAFE_MODE "only
-    // succeeds if currently in safe mode", the handler is unconditional. In
-    // NORMAL mode it still responds OK, emits ExitingSafeMode, re-drives the
-    // load switches on, and re-broadcasts NORMAL.
+    // EXIT_SAFE_MODE only succeeds in safe mode; in NORMAL it fails and changes nothing.
     this->sendCmd_EXIT_SAFE_MODE(0, 5);
     ASSERT_CMD_RESPONSE_SIZE(1);
-    ASSERT_CMD_RESPONSE(0, ModeManagerComponentBase::OPCODE_EXIT_SAFE_MODE, 5, Fw::CmdResponse(Fw::CmdResponse::OK));
-    ASSERT_EVENTS_SIZE(1);
-    ASSERT_EVENTS_ExitingSafeMode_SIZE(1);
-    ASSERT_from_loadSwitchTurnOn_SIZE(8);
-    ASSERT_from_modeChanged_SIZE(1);
-    ASSERT_from_modeChanged(0, Components::SystemMode::NORMAL);
+    ASSERT_CMD_RESPONSE(0, ModeManagerComponentBase::OPCODE_EXIT_SAFE_MODE, 5,
+                        Fw::CmdResponse(Fw::CmdResponse::EXECUTION_ERROR));
+    ASSERT_EVENTS_SIZE(0);
+    ASSERT_from_loadSwitchTurnOn_SIZE(0);
+    ASSERT_from_modeChanged_SIZE(0);
     ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
 }
 

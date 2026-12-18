@@ -43,11 +43,13 @@ def set_now_time(fprime_test_api: IntegrationTestAPI, start_gds):
     # Set the time back to current time
     set_time(fprime_test_api)
 
-    # Set mode back to normal after each test in case we entered safe mode by command loss
-    proves_send_and_assert_command(
-        fprime_test_api,
-        f"{modeManager}.EXIT_SAFE_MODE",
-    )
+    # Set mode back to normal after each test in case we entered safe mode by command loss.
+    # EXIT_SAFE_MODE fails in NORMAL mode, so check the mode first.
+    fprime_test_api.clear_histories()
+    proves_send_and_assert_command(fprime_test_api, f"{modeManager}.GET_CURRENT_MODE")
+    mode = fprime_test_api.assert_event(f"{modeManager}.CurrentModeReading", timeout=3)
+    if str(mode.args[0].val) == "SAFE_MODE":
+        proves_send_and_assert_command(fprime_test_api, f"{modeManager}.EXIT_SAFE_MODE")
 
     # Re-enable the watchdog in case it was stopped by command loss
     proves_send_and_assert_command(

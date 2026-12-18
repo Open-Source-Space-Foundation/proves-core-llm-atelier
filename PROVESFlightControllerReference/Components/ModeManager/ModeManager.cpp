@@ -244,7 +244,10 @@ void ModeManager ::FORCE_SAFE_MODE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
 }
 
 void ModeManager ::EXIT_SAFE_MODE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
-    // Manual command to exit safe mode
+    if (this->m_mode != SystemMode::SAFE_MODE) {
+        this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
+        return;
+    }
     this->exitSafeMode();
     this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::OK);
 }
