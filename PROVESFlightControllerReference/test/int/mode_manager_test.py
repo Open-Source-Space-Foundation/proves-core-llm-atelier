@@ -71,11 +71,13 @@ _watchdog = "ReferenceDeployment.watchdog"
 _reset_manager = "ReferenceDeployment.resetManager"
 _cmd_seq = "ReferenceDeployment.cmdSeq"
 _file_manager = "FileHandling.fileManager"
+_detumble_manager = "ReferenceDeployment.detumbleManager"
 
 STARTUP_SEQUENCE = Path(__file__).parents[3] / "sequences" / "startup.seq"
 STARTUP_SEQUENCE_ON_BOARD = "/seq/startup.bin"
-# The flight startup sequence's timed commands end with detumble set to AUTO at T+50 min.
-STARTUP_SEQUENCE_LAST_COMMAND_S = 50 * 60
+# Waits past T+45 min, where the old startup sequence sent EXIT_SAFE_MODE, and T+50 min,
+# where it sets detumble to AUTO.
+STARTUP_SEQUENCE_DETUMBLE_AUTO_WAIT_S = 51 * 60
 
 # Mode enum values
 MODE_SAFE_MODE = "SAFE_MODE"
@@ -656,10 +658,14 @@ def test_safe_10_ground_safe_mode_survives_reboot_and_startup_sequence(
             f"{_cmd_seq}.CS_SequenceLoaded", [STARTUP_SEQUENCE_ON_BOARD], timeout=15
         )
 
-        time.sleep(STARTUP_SEQUENCE_LAST_COMMAND_S + 60)
+        time.sleep(STARTUP_SEQUENCE_DETUMBLE_AUTO_WAIT_S)
 
+        # Detumble refuses AUTO in safe mode, which shows the sequence ran to T+50 min.
+        fprime_test_api.assert_event(
+            f"{_detumble_manager}.EnableFailedSafeMode", timeout=0
+        )
         assert get_current_mode(fprime_test_api) == MODE_SAFE_MODE, (
-            "The startup sequence cleared a ground-commanded safe mode"
+            "Safe mode did not survive the reboot and the startup sequence"
         )
         reason = get_safe_mode_reason(fprime_test_api)
         assert SAFE_MODE_REASON_GROUND_COMMAND in str(reason).upper(), (
@@ -670,3 +676,32 @@ def test_safe_10_ground_safe_mode_survives_reboot_and_startup_sequence(
         fprime_test_api.send_command(
             f"{_file_manager}.RemoveFile", [STARTUP_SEQUENCE_ON_BOARD, True]
         )
+
+
+def test_safe_11_exit_safe_mode_in_normal_does_not_abort_a_sequence(
+    fprime_test_api: IntegrationTestAPI, start_gds, tmp_path: Path
+):
+    """
+    A stored sequence that sends EXIT_SAFE_MODE while the board is in NORMAL runs on to
+    its end. Boards in orbit still carry a startup.bin with that command.
+    """
+    sequence = tmp_path / "exit_in_normal.seq"
+    sequence.write_text(
+        f"R00:00:00 {component}.EXIT_SAFE_MODE\n"
+        f"R00:00:01 {component}.GET_CURRENT_MODE\n"
+    )
+    on_board = "/seq/exit_in_normal.bin"
+    fprime_test_api.send_command(f"{_file_manager}.CreateDirectory", ["/seq"])
+    assert fprime_test_api.uplink_sequence_and_await_completion(
+        str(sequence), on_board, timeout=30
+    )
+    try:
+        proves_send_and_assert_command(
+            fprime_test_api, f"{_cmd_seq}.CS_RUN", [on_board, "NO_BLOCK"]
+        )
+        fprime_test_api.assert_event(
+            f"{_cmd_seq}.CS_SequenceComplete", [on_board], timeout=10
+        )
+        assert get_current_mode(fprime_test_api) == MODE_NORMAL
+    finally:
+        fprime_test_api.send_command(f"{_file_manager}.RemoveFile", [on_board, True])

@@ -67,7 +67,7 @@ class ModeManagerTester final : public ModeManagerGTestBase {
     //! EXIT_SAFE_MODE restores NORMAL mode and clears the reason
     void testExitSafeModeCommand();
 
-    //! EXIT_SAFE_MODE while already NORMAL fails and changes nothing
+    //! EXIT_SAFE_MODE while already NORMAL still runs the full exit path
     void testExitSafeModeWhenAlreadyNormal();
 
     //! GET_CURRENT_MODE / GET_SAFE_MODE_REASON report safe mode state
