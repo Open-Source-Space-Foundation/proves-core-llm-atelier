@@ -10,7 +10,14 @@ ours "$GDS" fprime-gds || GDS=
 ours "$SIL" pcr-native_sim || SIL=
 # The GDS leads its own process group (setsid), and its children hold the ports.
 # A zombie has an empty cmdline, so it does not count as alive.
-group_alive() { for p in $(pgrep -g "$1"); do [ -s "/proc/$p/cmdline" ] && return 0; done; return 1; }
+# procfs reports a size of zero even when cmdline contains data.
+group_alive() {
+    local p
+    for p in $(pgrep -g "$1"); do
+        ours "$p" . && return 0
+    done
+    return 1
+}
 alive() { { [ -n "$GDS" ] && group_alive "$GDS"; } || ours "$SIL" pcr-native_sim; }
 [ -n "$GDS" ] && kill -- "-$GDS" 2> /dev/null
 [ -n "$SIL" ] && kill -9 "$SIL" 2> /dev/null
