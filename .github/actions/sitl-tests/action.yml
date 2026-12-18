@@ -1,0 +1,54 @@
+name: SITL tests
+description: Run the ops day, the smoke run and the integration tests against the native_sim build in build-artifacts-sim, faster than real time. Stops every sim it started.
+
+runs:
+  using: composite
+  steps:
+    # The sim runs faster than real time only when pinned to one CPU (sim/run-sil.sh).
+    - name: Pick the sim's CPU
+      shell: bash
+      run: |
+        echo "SIM_CPU=$(($(nproc) - 1))" >> "$GITHUB_ENV"
+
+    - name: Ops contract
+      shell: bash
+      run: |
+        make ops-contract-check OPS_CONTRACT_DICTIONARY=build-artifacts-sim/zephyr/fprime-zephyr-deployment/dict/ReferenceDeploymentTopologyDictionary.json
+
+    # The ops day waits on the wall clock, and its sequence step sends a second
+    # command while a 3 s flight sequence still runs, so it cannot run flat out.
+    - name: SITL ops day
+      env:
+        OPS_DAY_SPEED: 5
+      shell: bash
+      run: |
+        SIM_ARGS=-rt-ratio=$OPS_DAY_SPEED sim/run-sil.sh "$RUNNER_TEMP/ops-day" 3600
+        make sim-ops-day SIM_RUN="$RUNNER_TEMP/ops-day" PYTEST_ARGS="-rA"
+
+    - name: Stop ops-day sim
+      if: always()
+      shell: bash
+      run: |
+        sim/stop-sil.sh "$RUNNER_TEMP/ops-day"
+
+    # From here the tests sleep on the sim's flight clock, so the sim runs flat out.
+    - name: SITL smoke
+      env:
+        SIM_ARGS: -no-rt
+      shell: bash
+      run: |
+        sim/smoke.sh "$RUNNER_TEMP/sitl-smoke"
+
+    - name: SITL integration tests
+      env:
+        SIM_ARGS: -no-rt
+      shell: bash
+      run: |
+        sim/run-sil.sh "$RUNNER_TEMP/sitl" 7200
+        make sim-test SIM_RUN="$RUNNER_TEMP/sitl" PYTEST_ARGS="--bare-flight-controler-board --with-watchdog-jumper -rA"
+
+    - name: Stop sim and GDS
+      if: always()
+      shell: bash
+      run: |
+        sim/stop-sil.sh "$RUNNER_TEMP/sitl"

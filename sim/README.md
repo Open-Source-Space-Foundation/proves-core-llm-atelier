@@ -24,7 +24,9 @@ make sim-setup
 
 On any other host, such as arm64 Linux, `make sim-build` builds `native_sim/native/64`, because only x86 can run 32-bit host code. `boards/native_sim_native_64.*` link to the `native_sim` files, and `PROVESFlightControllerReference/project/config/CMakeLists.txt` doubles every F Prime OS handle size when `CONFIG_64BIT` is set, because 64-bit pointers overflow the sizes trimmed for the RP2350. Flight builds use `PlatformCfg.fpp` unchanged. Set `SIM_BOARD` to pick the board yourself.
 
-The 64-bit build differs from flight in one more way than the 32-bit build. `long` and pointers are 8 bytes, so it cannot catch code that assumes 4. Command, event, and telemetry formats are fixed-width and do not change. CI runs the 32-bit build.
+The 64-bit build differs from flight in one more way than the 32-bit build. `long` and pointers are 8 bytes, so it cannot catch code that assumes 4. Command, event, and telemetry formats are fixed-width and do not change.
+
+CI limitation: a pull request is checked against the 64-bit build only. The `sitl` job runs on an arm64 runner (a Raspberry Pi 500) that keeps its build between runs, which is what makes the check fast. The 32-bit build runs as `sitl-32bit` on a hosted x86 runner after each push to `main`, so code that assumes 4-byte `long` or pointers fails there, after the merge. Build the 32-bit sim on an x86-64 host before merging a change that depends on word size.
 
 ### Apple Silicon
 

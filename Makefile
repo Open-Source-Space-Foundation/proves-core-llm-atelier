@@ -8,9 +8,10 @@ help: ## Display this help.
 ##@ Dependencies
 
 .PHONY: submodules
+# CI sets SUBMODULE_FLAGS="--depth 1 --jobs 8" to fetch only the pinned commits.
 submodules: ## Initialize and update git submodules
 	@git submodule foreach --recursive 'git checkout -- . && git clean -fd' || true
-	@git submodule update --init --recursive
+	@git submodule update --init --recursive $(SUBMODULE_FLAGS)
 	@echo "Applying Zephyr VEML6031 data-ready timeout patch (upstream candidate)..."
 	@cd lib/zephyr-workspace/zephyr && \
 	  if git apply --check ../../../patches/zephyr-veml6031-data-ready-timeout.patch > /dev/null 2>&1; then \

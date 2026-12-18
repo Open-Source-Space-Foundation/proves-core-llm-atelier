@@ -334,32 +334,38 @@ make pre-commit-install # Install pre-commit hooks
 make minimize-uv-cache # Minimize UV cache (CI optimization)
 ```
 
-### CI/CD Pipeline (`.github/workflows/ci.yaml`)
+### CI/CD Pipeline (`.github/workflows/ci.yaml`, `bench.yaml`)
 
-One workflow runs on every PR and push to `main`. Jobs without a `needs:` link
-run in parallel, each on its own runner. The firmware is built once, and every
-downstream job downloads the same artifacts.
+`ci.yaml` runs on every PR and push to `main` and needs no bench hardware. Jobs
+without a `needs:` link run in parallel, each on its own runner.
 
-| Job | Required check | Needs | Notes |
-| --- | --- | --- | --- |
-| `changes` | | | decides docs-only (the `docs-only` action) |
-| `lint` | `lint` | | `make fmt` (pre-commit); always runs |
-| `docs` | | | strict MkDocs build and hook tests; always runs |
-| `unit-test` | `unit-test` | `changes` | `make test-unit` |
-| `fprime-ut` | | `changes` | `make test-fprime-ut`: native component UTs; host mbedTLS, no Zephyr SDK |
-| `build` | `build` | `changes` | builds firmware on `deathstar`, uploads artifacts |
-| `integration-uart` | `integration-uart` | `build` | flashes, UART tests, YAMCS round-trip (`integration` runner) |
-| `integration-radio` | `integration-radio` | `build` | flashes, LoRa radio tests (`integration` runner) |
-| `yamcs-build` | | `build` | checks the YAMCS server boots with the MDB |
+| Job | Needs | Notes |
+| --- | --- | --- |
+| `changes` | | decides docs-only (the `docs-only` action) |
+| `lint` | | `make fmt` (pre-commit); always runs |
+| `docs` | | strict MkDocs build and hook tests; always runs |
+| `unit-test` | `changes` | `make test-unit` |
+| `fprime-ut` | `changes` | `make test-fprime-ut`: native component UTs; host mbedTLS, no Zephyr SDK |
+| `sitl` | `changes` | on the Pi 500 (`sim` runner, arm64, keeps its build between runs): builds the 64-bit `native_sim`, then runs the ops day, the smoke run and the integration tests against it faster than real time |
+| `sitl-32bit` | | the same on a hosted runner with the 32-bit x86 `native_sim`; pushes to `main` only |
+| `build` | `changes` | builds firmware on `deathstar`, uploads artifacts |
+| `yamcs-build` | `build` | checks the YAMCS server boots with the MDB |
 
-- `integration-uart` and `integration-radio` start together once `build`
-  finishes and land on separate `integration` machines when two are free.
+`bench.yaml` builds the firmware and runs it on the bench boards:
+`integration-uart` (UART tests, YAMCS round-trip) and `integration-radio` (LoRa
+radio tests), each on an `integration` runner. It runs on every push to `main`,
+from the Actions tab, and on a PR when a maintainer adds the `test-bench` label.
+The label covers one commit: a later push removes it. Label a PR that touches
+drivers, radio settings, board files or anything else the simulator fakes.
+
 - On PRs that only change markdown or `docs/`/`docs-site/` files, everything
   except `lint` and `docs` is skipped.
 - A job skipped because a job it needs failed counts as passing for a required
-  check. `build` is a required check, so a failed build still blocks the merge.
-  `build` and the hardware jobs use `!cancelled()` so a failed `changes` job
-  runs them as for a non-docs PR instead of skipping them.
+  check. `build` uses `!cancelled()` so a failed `changes` job runs it as for a
+  non-docs PR instead of skipping it.
+- The hosted jobs fetch submodules without history (`SUBMODULE_FLAGS`) and keep
+  a compiler cache between runs (the `ccache-restore` and `ccache-save` actions).
+  `deathstar` keeps the Zephyr modules between runs (`tools/ci/clean-workspace.sh`).
 
 **Critical for CI Success**:
 
