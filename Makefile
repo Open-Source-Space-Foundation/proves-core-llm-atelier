@@ -146,8 +146,10 @@ SIM_DEPLOYMENT := build-artifacts-sim/zephyr/fprime-zephyr-deployment
 # fprime-gds 4.4's pytest plugin takes the dictionary from fprime-gds.yml (the flight build) over --deployment.
 SIM_DICTIONARY := $(SIM_DEPLOYMENT)/dict/ReferenceDeploymentTopologyDictionary.json
 .PHONY: sim-test
+# The tests' sleeps wait on the sim's flight clock (sim/clock_sim.c), so they last the same flight time at any sim speed.
 sim-test: ## Run integration tests against the sim that sim/run-sil.sh $(SIM_RUN) started (set TEST, PYTEST_ARGS)
-	@PROVES_SEQUENCE_NUMBER_FILE=$(SIM_RUN)/sequence_number.bin $(MAKE) --no-print-directory test-integration TEST_DEPLOYMENT=$(SIM_DEPLOYMENT) \
+	@PROVES_SEQUENCE_NUMBER_FILE=$(SIM_RUN)/sequence_number.bin PROVES_FLIGHT_CLOCK_FILE=$(SIM_RUN)/flight_clock.bin \
+		$(MAKE) --no-print-directory test-integration TEST_DEPLOYMENT=$(SIM_DEPLOYMENT) \
 		PYTEST_ARGS="--dictionary $(SIM_DICTIONARY) $(PYTEST_ARGS)"
 
 # File packets larger than 204 B overflow the 248 B TC frame, and back-to-back packets

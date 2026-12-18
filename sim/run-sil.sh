@@ -1,6 +1,8 @@
 #!/bin/bash
 # Boot the native_sim build and attach a headless fprime-gds to its F' UART pty.
-# Usage: [SIM_ARGS=-rt-ratio=10] [SIM_GUI=1] sim/run-sil.sh <run-dir> [stop-at-seconds]
+# Usage: [SIM_ARGS=-rt-ratio=10] [SIM_CPU=3] [SIM_REUSE_GDS=1] [SIM_GUI=1] sim/run-sil.sh <run-dir> [stop-at-seconds]
+# SIM_CPU pins the sim to one CPU, which it needs to run much faster than real time.
+# SIM_REUSE_GDS=1 starts only the sim when this run directory's GDS is still up.
 # SIM_GUI=1 also serves the browser GDS on http://127.0.0.1:5000 (SIM_GUI_PORT changes the port).
 # Returns once the GDS is up. Stop both with sim/stop-sil.sh <run-dir>.
 # <run-dir>/pcr-flash.bin persists across runs.
@@ -27,7 +29,11 @@ rm -f "$RUN/fprime.pty"
 echo "== run-sil.sh $(date -Is)" >> "$RUN/sil.log"
 echo "== run-sil.sh $(date -Is)" >> "$RUN/gds.log"
 read -ra SIM_ARGV <<< "${SIM_ARGS:-}"
-(cd "$RUN" && exec ./pcr-native_sim.exe -flash=pcr-flash.bin -stop_at="$STOP_AT" \
+# Zephyr threads are host threads that hand off one at a time. On one CPU a hand-off is a
+# plain context switch. Across CPUs it waits for an idle CPU to wake, which holds the sim near
+# 25 times real time where one CPU reaches about 125.
+read -ra SIM_PIN <<< "${SIM_CPU:+taskset -c $SIM_CPU}"
+(cd "$RUN" && exec "${SIM_PIN[@]}" ./pcr-native_sim.exe -flash=pcr-flash.bin -stop_at="$STOP_AT" \
     -uart_2_attach_uart_cmd="ln -sfn %s fprime.pty" "${SIM_ARGV[@]}" >> sil.log 2>&1) &
 echo $! > "$RUN/sil.pid"
 # On a failed start, stop what this run started.
@@ -38,6 +44,13 @@ for _ in $(seq 50); do
     sleep 0.1
 done
 [ -L "$RUN/fprime.pty" ] || { echo "sim did not open its F' pty, see $RUN/sil.log" >&2; exit 1; }
+
+if [ "${SIM_REUSE_GDS:-0}" = 1 ] && grep -qa fprime-gds "/proc/$(cat "$RUN/gds.pid" 2> /dev/null)/cmdline" 2> /dev/null; then
+    # The running GDS reopens fprime.pty when its pty closes.
+    trap - EXIT
+    echo "sim pid $(cat "$RUN/sil.pid"), F' UART on $(readlink "$RUN/fprime.pty"), reusing gds pid $(cat "$RUN/gds.pid")"
+    exit 0
+fi
 
 # fprime-gds reads fprime-gds.yml from the repo root. setsid gives the GDS and its
 # children one process group, so stop-sil.sh can stop them together. Unbuffered

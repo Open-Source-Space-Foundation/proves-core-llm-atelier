@@ -132,7 +132,34 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
+def _flight_sleep(flight_clock_file: str, wall_sleep):
+    """Return a time.sleep() that waits on the sim's flight clock (sim/clock_sim.c).
+
+    The tests sleep to let flight time pass ("wait 30 s, then check the boot
+    count"). The sim can run faster than real time, so a wall-clock sleep would
+    let far more flight time pass than the test asked for.
+    """
+    clock = os.open(flight_clock_file, os.O_RDONLY)
+
+    def flight_ms() -> int:
+        return int.from_bytes(os.pread(clock, 8, 0), "little")
+
+    def sleep(seconds: float) -> None:
+        flight_deadline = flight_ms() + seconds * 1000
+        # The sim never runs slower than real time, so the wall clock bounds the
+        # wait when the sim is down, such as in the middle of a reboot.
+        wall_deadline = time.monotonic() + seconds
+        while flight_ms() < flight_deadline and time.monotonic() < wall_deadline:
+            wall_sleep(0.0005)
+
+    return sleep
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    flight_clock_file = os.environ.get("PROVES_FLIGHT_CLOCK_FILE")
+    if flight_clock_file:
+        time.sleep = _flight_sleep(flight_clock_file, time.sleep)
+
     explicit = config.getoption("--command-retries", default=None)
     if explicit is not None:
         from common import set_default_retries

@@ -372,8 +372,9 @@ def test_05_rtc_alarm_set_and_trigger(fprime_test_api: IntegrationTestAPI, start
 
     # No AlarmTriggered should arrive in the first 5s - the alarm minute is
     # still ~10s away.
+    time.sleep(5)
     early = fprime_test_api.await_event(
-        f"{rtcManager}.AlarmTriggered", start=start, timeout=5
+        f"{rtcManager}.AlarmTriggered", start=start, timeout=0
     )
     assert early is None, f"AlarmTriggered fired early: {early}"
 

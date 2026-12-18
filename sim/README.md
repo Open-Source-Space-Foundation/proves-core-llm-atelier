@@ -77,6 +77,27 @@ sim/stop-sil.sh /tmp/sitl
 
 `run-sil.sh` appends the sim's console to `sil.log` and the GDS output to `gds.log` in the run directory. The flash image `pcr-flash.bin` stays there between runs, so state persists like it does on a board. Delete it for a fresh filesystem. The run directory also holds the sim's own `sequence_number.bin`, so the sim never touches the board's `Framing/src/sequence_number.bin`. On a fresh image, `run-sil.sh` writes `1` to it: the flight software starts with 0 as its last accepted number and rejects a frame that repeats it. `make sim-test` points the tests at the same file. `stop-sil.sh` exits 1 if the sim or the GDS is still running after it stops them.
 
+### Edit-to-proof loop
+
+`sim/proof.sh` takes a source change to a test result in seconds. It rebuilds, boots the new build on a fresh flash image, and runs the integration tests that match the change:
+
+```sh
+sim/proof.sh                     # tests picked from the changed files (git diff against HEAD)
+sim/proof.sh mode_manager_test   # or name the test files yourself
+```
+
+A change under `Components/<Name>/` picks `<name>_test.py`. Any other source change, or a component without a test file, picks the whole suite. The last line reports the time each stage took.
+
+Three things make it fast:
+
+- The GDS stays up between proofs. `SIM_REUSE_GDS=1 sim/run-sil.sh` starts only the sim, and the running GDS reopens `fprime.pty`. Stop it with `sim/stop-sil.sh /tmp/sitl-proof`.
+- The sim runs as fast as the host allows (`-no-rt`), pinned to one CPU with `SIM_CPU`. Zephyr threads are host threads that hand off one at a time. Across CPUs each hand-off waits for an idle CPU to wake, which holds the sim near 25 times real time. On one CPU it reaches about 125.
+- The tests wait in flight time. `clock_sim.c` publishes the flight time the run directory has lived to `flight_clock.bin`, and `make sim-test` points the tests at it with `PROVES_FLIGHT_CLOCK_FILE`. Every `time.sleep()` in a test then waits on that clock, so "sleep 30 s, then check the boot count" still lets 30 s of flight time pass at any sim speed. On a board the variable is unset and the tests sleep on the wall clock.
+
+`SIM_SPEED=20 sim/proof.sh` runs at 20 times real time instead. A wait written as an API timeout, such as `await_event(..., timeout=5)`, stays in wall-clock time. Use one for "must happen within", where more flight time does no harm. For "must not happen for 5 s", sleep and then check with `timeout=0`.
+
+The smoke run takes the same settings: `SIM_CPU=3 SIM_ARGS=-no-rt sim/smoke.sh /tmp/sitl`.
+
 ### Ops day
 
 `make sim-ops-day` runs a compressed day of operations (`PROVESFlightControllerReference/test/ops-day/`): boot, Beacons, authentication, telemetry dividers, files, sequences, comm-loss safe mode and the watchdog reboot that follows. It takes about 3.5 minutes and needs a fresh flash image, so give it a new run directory:
@@ -87,7 +108,9 @@ make sim-ops-day SIM_RUN=/tmp/ops-day
 sim/stop-sil.sh /tmp/ops-day && rm -rf /tmp/ops-day
 ```
 
-`SIM_ARGS` passes options to the executable. `-rt-ratio=N` runs N times faster than real time, and `-no-rt` runs as fast as the host allows. Run `build-fprime-native_sim/zephyr/zephyr.exe --help` for the full list. Run the integration tests at real time, because their timeouts are in wall-clock time. At `-rt-ratio=10`, `rtc_test.py::test_05` sees its alarm fire early.
+`SIM_ARGS` passes options to the executable. `-rt-ratio=N` runs N times faster than real time, and `-no-rt` runs as fast as the host allows. Run `build-fprime-native_sim/zephyr/zephyr.exe --help` for the full list. Set `SIM_CPU` as well for anything above about 20 times real time.
+
+Ops day runs up to 10 times faster this way: `SIM_CPU=3 SIM_ARGS=-rt-ratio=10 sim/run-sil.sh /tmp/ops-day`. Above that, the D8 step loses a race: its 3 s sequence ends before the second `CS_RUN` arrives, because a command takes about 0.1 s of wall-clock time to reach the sim.
 
 ## Script the sensors
 
