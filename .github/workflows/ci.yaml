@@ -108,10 +108,63 @@ jobs:
           key: ${{ steps.ccache.outputs.key }}
           cache-hit: ${{ steps.ccache.outputs.cache-hit }}
 
-  # Uses no secrets: the build generates a throwaway authentication key.
+  # The simulator runs the integration tests. Uses no secrets: the build
+  # generates a throwaway authentication key.
+  # Runs on the Pi 500's `sim` runner, which keeps its checkout and build between
+  # runs, so a pull request rebuilds only what it changed. arm64 builds the
+  # 64-bit sim; `sitl-32bit` covers the 32-bit one after a merge.
   sitl:
     needs: changes
     if: always() && needs.changes.outputs.docs-only != 'true'
+    runs-on: [self-hosted, sim]
+    timeout-minutes: 30
+    env:
+      ZEPHYR_TOOLCHAIN_VARIANT: host
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          clean: false
+
+      # A cancelled run can leave its sim and GDS up, and they hold the next run's
+      # ports. The runner empties RUNNER_TEMP, so their pid files are gone. This
+      # runner's user runs nothing else.
+      - name: Stop an earlier run's sims
+        run: |
+          pkill -u "$(id -u)" -f pcr-native_sim.exe || true
+          pkill -u "$(id -u)" -f fprime-gds || true
+          rm -rf logs
+
+      - name: Set up
+        run: |
+          make sim-setup
+
+      # A kept build can go stale in ways ninja does not see, such as a removed
+      # source file. A failed build is tried once more from scratch.
+      - name: Build native_sim
+        run: |
+          make sim-build || { rm -rf build-fprime-native_sim build-artifacts-sim && make sim-build; }
+
+      - uses: ./.github/actions/sitl-tests
+
+      - name: Upload SITL logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sitl-logs
+          path: |
+            ${{ runner.temp }}/sitl/*.log
+            ${{ runner.temp }}/sitl-smoke/*.log
+            ${{ runner.temp }}/ops-day/*.log
+            logs
+            !logs/**/*.xlsx
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # native_sim proper is a 32-bit x86 build, the flight controller's word size.
+  # A hosted runner builds it from scratch, so it runs once a change is on main.
+  sitl-32bit:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -164,53 +217,13 @@ jobs:
           key: ${{ steps.ccache.outputs.key }}
           cache-hit: ${{ steps.ccache.outputs.cache-hit }}
 
-      # The sim runs faster than real time only when pinned to one CPU (sim/run-sil.sh).
-      - name: Pick the sim's CPU
-        run: |
-          echo "SIM_CPU=$(($(nproc) - 1))" >> "$GITHUB_ENV"
-
-      - name: Ops contract
-        run: |
-          make ops-contract-check OPS_CONTRACT_DICTIONARY=build-artifacts-sim/zephyr/fprime-zephyr-deployment/dict/ReferenceDeploymentTopologyDictionary.json
-
-      # The ops day waits on the wall clock, and its sequence step sends a second
-      # command while a 3 s flight sequence still runs, so it cannot run flat out.
-      - name: SITL ops day
-        env:
-          OPS_DAY_SPEED: 5
-        run: |
-          SIM_ARGS=-rt-ratio=$OPS_DAY_SPEED sim/run-sil.sh "$RUNNER_TEMP/ops-day" 3600
-          make sim-ops-day SIM_RUN="$RUNNER_TEMP/ops-day" PYTEST_ARGS="-rA"
-
-      - name: Stop ops-day sim
-        if: always()
-        run: |
-          sim/stop-sil.sh "$RUNNER_TEMP/ops-day"
-
-      # From here the tests sleep on the sim's flight clock, so the sim runs flat out.
-      - name: SITL smoke
-        env:
-          SIM_ARGS: -no-rt
-        run: |
-          sim/smoke.sh "$RUNNER_TEMP/sitl-smoke"
-
-      - name: SITL integration tests
-        env:
-          SIM_ARGS: -no-rt
-        run: |
-          sim/run-sil.sh "$RUNNER_TEMP/sitl" 7200
-          make sim-test SIM_RUN="$RUNNER_TEMP/sitl" PYTEST_ARGS="--bare-flight-controler-board --with-watchdog-jumper -rA"
-
-      - name: Stop sim and GDS
-        if: always()
-        run: |
-          sim/stop-sil.sh "$RUNNER_TEMP/sitl"
+      - uses: ./.github/actions/sitl-tests
 
       - name: Upload SITL logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: sitl-logs
+          name: sitl-32bit-logs
           path: |
             ${{ runner.temp }}/sitl/*.log
             ${{ runner.temp }}/sitl-smoke/*.log

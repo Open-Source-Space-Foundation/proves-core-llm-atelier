@@ -346,7 +346,8 @@ without a `needs:` link run in parallel, each on its own runner.
 | `docs` | | strict MkDocs build and hook tests; always runs |
 | `unit-test` | `changes` | `make test-unit` |
 | `fprime-ut` | `changes` | `make test-fprime-ut`: native component UTs; host mbedTLS, no Zephyr SDK |
-| `sitl` | `changes` | builds `native_sim`, then runs the ops day, the smoke run and the integration tests against it faster than real time |
+| `sitl` | `changes` | on the Pi 500 (`sim` runner, arm64, keeps its build between runs): builds the 64-bit `native_sim`, then runs the ops day, the smoke run and the integration tests against it faster than real time |
+| `sitl-32bit` | | the same on a hosted runner with the 32-bit x86 `native_sim`; pushes to `main` only |
 | `build` | `changes` | builds firmware on `deathstar`, uploads artifacts |
 | `yamcs-build` | `build` | checks the YAMCS server boots with the MDB |
 
