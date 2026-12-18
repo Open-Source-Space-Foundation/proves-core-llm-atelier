@@ -17,7 +17,7 @@ SafeModeReason Test Coverage:
 | NONE             | 0     | test_safe_01, 03        | ✅ Automated                    |
 | LOW_BATTERY      | 1     | test_safe_05, 06        | ⏸️ Manual (voltage control)     |
 | SYSTEM_FAULT     | 2     | test_safe_07            | ⏸️ Manual (power cycle)         |
-| GROUND_COMMAND   | 3     | test_safe_02, 04        | ✅ Automated                    |
+| GROUND_COMMAND   | 3     | test_safe_02, 04, 10    | ✅ Automated (10: slow, reboot) |
 | EXTERNAL_REQUEST | 4     | N/A                     | ❌ Internal port only           |
 | LORA             | 5     | N/A                     | ❌ Internal port only           |
 | COMMAND_LOSS     | 6     | test_safe_09            | ✅ Automated (slow, reboot)     |
@@ -36,10 +36,12 @@ import json
 import logging
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 from common import proves_send_and_assert_command
 from fprime_gds.common.data_types.event_data import EventData
+from fprime_gds.common.models.serialize.time_type import TimeType
 from fprime_gds.common.testing_fw.api import IntegrationTestAPI
 
 logger = logging.getLogger(__name__)
@@ -66,6 +68,16 @@ COMM_LOSS_TIME_DAYS = 3
 _rtc_manager = "ReferenceDeployment.rtcManager"
 _startup_manager = "ReferenceDeployment.startupManager"
 _watchdog = "ReferenceDeployment.watchdog"
+_reset_manager = "ReferenceDeployment.resetManager"
+_cmd_seq = "ReferenceDeployment.cmdSeq"
+_file_manager = "FileHandling.fileManager"
+_detumble_manager = "ReferenceDeployment.detumbleManager"
+
+STARTUP_SEQUENCE = Path(__file__).parents[3] / "sequences" / "startup.seq"
+STARTUP_SEQUENCE_ON_BOARD = "/seq/startup.bin"
+# Waits past T+45 min, where the old startup sequence sent EXIT_SAFE_MODE, and T+50 min,
+# where it sets detumble to AUTO.
+STARTUP_SEQUENCE_DETUMBLE_AUTO_WAIT_S = 51 * 60
 
 # Mode enum values
 MODE_SAFE_MODE = "SAFE_MODE"
@@ -613,3 +625,86 @@ def test_safe_09_command_loss_triggers_safe_mode_and_reboot(
 
     # Reset RTC to actual current time so subsequent tests are not affected
     _set_rtc_time(fprime_test_api, datetime.now(timezone.utc))
+
+
+@pytest.mark.slow
+@pytest.mark.uart_only(reason="Requires reboot and GDS reconnect")
+def test_safe_10_ground_safe_mode_survives_reboot_and_startup_sequence(
+    fprime_test_api: IntegrationTestAPI, start_gds
+):
+    """
+    A ground-commanded safe mode stays latched through a reboot and the whole flight
+    startup sequence that the reboot runs. Only a ground EXIT_SAFE_MODE may clear it.
+
+    Run it on the sim, where the sleep waits on the flight clock:
+        PYTEST_ARGS="-m slow -k test_safe_10 --file-uplink-chunk-size 204 --file-uplink-cooldown 0.4" \\
+            sim/proof.sh mode_manager_test
+    """
+    fprime_test_api.send_command(f"{_file_manager}.CreateDirectory", ["/seq"])
+    assert fprime_test_api.uplink_sequence_and_await_completion(
+        str(STARTUP_SEQUENCE), STARTUP_SEQUENCE_ON_BOARD, timeout=60
+    )
+    try:
+        proves_send_and_assert_command(fprime_test_api, f"{component}.FORCE_SAFE_MODE")
+
+        start = TimeType().set_datetime(
+            datetime.now(), time_base=TimeType.TimeBase("TB_DONT_CARE")
+        )
+        fprime_test_api.send_command(f"{_reset_manager}.WARM_RESET")
+        fprime_test_api.assert_event(
+            "CdhCore.version.FrameworkVersion", start=start, timeout=15
+        )
+        fprime_test_api.assert_event(
+            f"{_cmd_seq}.CS_SequenceLoaded", [STARTUP_SEQUENCE_ON_BOARD], timeout=15
+        )
+
+        time.sleep(STARTUP_SEQUENCE_DETUMBLE_AUTO_WAIT_S)
+
+        # Detumble refuses AUTO in safe mode, which shows the sequence ran to T+50 min.
+        fprime_test_api.assert_event(
+            f"{_detumble_manager}.EnableFailedSafeMode", timeout=0
+        )
+        assert get_current_mode(fprime_test_api) == MODE_SAFE_MODE, (
+            "Safe mode did not survive the reboot and the startup sequence"
+        )
+        reason = get_safe_mode_reason(fprime_test_api)
+        assert SAFE_MODE_REASON_GROUND_COMMAND in str(reason).upper(), (
+            f"Safe mode reason should stay GROUND_COMMAND, got {reason}"
+        )
+    finally:
+        fprime_test_api.send_command(f"{_cmd_seq}.CS_CANCEL")
+        fprime_test_api.send_command(
+            f"{_file_manager}.RemoveFile", [STARTUP_SEQUENCE_ON_BOARD, True]
+        )
+
+
+@pytest.mark.uart_only(
+    reason="Uplinks a sequence file, which the radio pass does not do"
+)
+def test_safe_11_exit_safe_mode_in_normal_does_not_abort_a_sequence(
+    fprime_test_api: IntegrationTestAPI, start_gds, tmp_path: Path
+):
+    """
+    A stored sequence that sends EXIT_SAFE_MODE while the board is in NORMAL runs on to
+    its end. Boards in orbit still carry a startup.bin with that command.
+    """
+    sequence = tmp_path / "exit_in_normal.seq"
+    sequence.write_text(
+        f"R00:00:00 {component}.EXIT_SAFE_MODE\n"
+        f"R00:00:01 {component}.GET_CURRENT_MODE\n"
+    )
+    on_board = "/seq/exit_in_normal.bin"
+    fprime_test_api.send_command(f"{_file_manager}.CreateDirectory", ["/seq"])
+    assert fprime_test_api.uplink_sequence_and_await_completion(
+        str(sequence), on_board, timeout=30
+    )
+    try:
+        proves_send_and_assert_command(
+            fprime_test_api, f"{_cmd_seq}.CS_RUN", [on_board, "NO_BLOCK"]
+        )
+        fprime_test_api.assert_event(
+            f"{_cmd_seq}.CS_SequenceComplete", [on_board], timeout=10
+        )
+        assert get_current_mode(fprime_test_api) == MODE_NORMAL
+    finally:
+        fprime_test_api.send_command(f"{_file_manager}.RemoveFile", [on_board, True])
