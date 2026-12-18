@@ -1,11 +1,12 @@
 /*
- * Zephyr's rtc_emul.c with three changes that make it behave like the flight RV3028:
+ * Zephyr's rtc_emul.c with four changes that make it behave like the flight RV3028:
  * - Update and alarm callbacks run outside the spinlock, as in rtc_rv3028.c. RtcManager reads the
  *   RTC from the update callback and disarms the alarm from the alarm callback, so rtc_emul's
  *   callback-under-lock trips CONFIG_SPIN_VALIDATE.
  * - Seconds tick on an absolute 1 s grid. rtc_emul re-arms a relative 1000 ms timeout from its
  *   handler, so every RTC second runs one tick long and the RTC drifts against uptime.
  * - set_time restarts the second, as a write to the RV3028 time registers resets its prescaler.
+ * - Leap year checks use the calendar year because tm_year counts years since 1900.
  * Copied from Zephyr dccb09599. Delete this file once rtc_emul is fixed upstream.
  */
 /*
@@ -67,11 +68,8 @@ static const uint8_t rtc_emul_days_in_month[12] = {31, 28, 31, 30, 31, 30, 31, 3
 static const uint8_t rtc_emul_days_in_month_with_leap[12] = {31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
 
 static bool rtc_emul_is_leap_year(struct rtc_time* datetime) {
-    if ((datetime->tm_year % 400 == 0) || (((datetime->tm_year % 100) > 0) && ((datetime->tm_year % 4) == 0))) {
-        return true;
-    }
-
-    return false;
+    const int year = datetime->tm_year + 1900;
+    return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
 }
 
 static int rtc_emul_get_days_in_month(struct rtc_time* datetime) {

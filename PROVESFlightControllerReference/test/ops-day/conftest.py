@@ -38,7 +38,7 @@ def all_events(fprime_test_api_session: IntegrationTestAPI):
 @pytest.fixture(autouse=True)
 def no_unexpected_warnings(all_events, request: pytest.FixtureRequest):
     """Fail a step that caused a FATAL, or a WARNING_HI it did not declare."""
-    all_events.retrieve_new()
+    # Drain only at teardown so events arriving between steps are checked too.
     yield
     marker = request.node.get_closest_marker("expect_warnings")
     expected = ALWAYS_EXPECTED | set(marker.args if marker else ())

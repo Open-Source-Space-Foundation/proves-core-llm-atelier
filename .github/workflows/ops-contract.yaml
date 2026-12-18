@@ -37,4 +37,17 @@ jobs:
             '[$base | to_entries[] | .key as $kind | .value | to_entries[] | select($head[$kind][.key] != .value)] | length == 0' \
             > /dev/null && { echo "Only additions to the ops contract"; exit 0; }
           [ "$LABELED" = true ] || { echo "::error::ops-contract/manifest.json changed: add the contract-change label (ops-contract/README.md)"; exit 1; }
-          grep -Eo 'github\.com/[^/ ]+/[^/ ]+/issues/[0-9]+' <<< "$PR_BODY" | grep -qv "github\.com/$REPO/issues/" || { echo "::error::ops-contract/manifest.json changed an item: link the issue in each mission ops repository that uses it (ops-contract/README.md)"; exit 1; }
+          python3 - <<'PY'
+          import os
+          import re
+
+          issue = re.compile(
+              r"\bhttps?://github\.com/([\w-]+/[\w.-]+)/issues/[1-9][0-9]*"
+              r"(?=$|[\s?#)\]>,!;:`]|\.(?:\s|$))",
+              re.IGNORECASE | re.ASCII,
+          )
+          repo = os.environ["REPO"].lower()
+          if not any(link.lower() != repo for link in issue.findall(os.environ["PR_BODY"])):
+              print("::error::ops-contract/manifest.json changed an item: link the issue in each mission ops repository that uses it (ops-contract/README.md)")
+              raise SystemExit(1)
+          PY
