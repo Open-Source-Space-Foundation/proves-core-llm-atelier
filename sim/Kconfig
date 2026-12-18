@@ -1,5 +1,10 @@
 # Fake devices for the native_sim board (sim/README.md). Each builds when the overlay has a node for it.
 
+config PROVES_CLOCK_SIM
+	bool
+	default y
+	depends on ARCH_POSIX
+
 config PROVES_GPIO_LATCH_SIM
 	bool
 	default y
