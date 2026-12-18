@@ -13,10 +13,11 @@
 #   SIM_SPEED   flight seconds per wall-clock second, or max for as fast as the host
 #               allows (default max). The tests sleep on the sim's flight clock
 #               (sim/clock_sim.c), so every wait lasts the same flight time at any speed.
-#   SIM_CPU     CPU the sim is pinned to (default: the last one)
+#   SIM_CPU     CPU the sim is pinned to (default: last allowed CPU)
 #   PYTEST_ARGS extra pytest arguments
 # Stop the GDS with sim/stop-sil.sh <run-dir>.
 set -euo pipefail
+umask 077
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 RUN_ARG="${SIM_RUN:-/tmp/sitl-proof}"
@@ -76,9 +77,21 @@ DICT_SUM=$(sha256sum < "$DICTIONARY")
 # A GDS left over from an earlier proof only fits this one if it has the same dictionary.
 gds_alive && [ "$DICT_SUM" = "$(cat "$RUN/dictionary.sha256" 2> /dev/null)" ] || sim/stop-sil.sh "$RUN"
 SIL=$(cat "$RUN/sil.pid" 2> /dev/null || true)
-if [ -n "$SIL" ] && grep -qa pcr-native_sim "/proc/$SIL/cmdline" 2> /dev/null; then kill -9 "$SIL"; fi
+sim_alive() { [ -n "$SIL" ] && [ "/proc/$SIL/exe" -ef "$RUN/pcr-native_sim.exe" ]; }
+if sim_alive; then
+    # The previous proof's sim is not our child. Wait until it releases the
+    # executable before run-sil.sh copies the new build over it.
+    kill -9 "$SIL" 2> /dev/null || true
+    for _ in $(seq 100); do
+        sim_alive || break
+        sleep 0.01
+    done
+    if sim_alive; then echo "could not stop sim $SIL" >&2; exit 1; fi
+fi
 rm -f "$RUN/pcr-flash.bin"
-SIM_REUSE_GDS=1 SIM_CPU="${SIM_CPU:-$(($(nproc) - 1))}" SIM_ARGS="$SPEED_ARG" sim/run-sil.sh "$RUN" 360000 > /dev/null
+# A container may be allowed a noncontiguous set of CPUs.
+SIM_CPU="${SIM_CPU:-$(awk -F '[-,[:space:]]+' '/^Cpus_allowed_list:/ {print $NF}' /proc/self/status)}"
+SIM_REUSE_GDS=1 SIM_CPU="$SIM_CPU" SIM_ARGS="$SPEED_ARG" sim/run-sil.sh "$RUN" 360000 > /dev/null
 echo "$DICT_SUM" > "$RUN/dictionary.sha256"
 T_BOOT=$(ms)
 
