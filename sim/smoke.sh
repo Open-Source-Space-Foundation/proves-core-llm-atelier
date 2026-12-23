@@ -9,7 +9,7 @@ cd "$ROOT"
 # Stop any run still using this directory, then remove only the files run-sil.sh and
 # the sim write, so a mistyped path loses nothing else.
 sim/stop-sil.sh "$RUN"
-rm -f "$RUN"/{pcr-flash.bin,pcr-native_sim.exe,fprime.pty,sil.log,gds.log,sequence_number.bin} \
+rm -f "$RUN"/{pcr-flash.bin,pcr-native_sim.exe,fprime.pty,lora.pty,lora_tx.log,lora_rx.log,gds.link,sil.log,gds.log,sequence_number.bin} \
     "$RUN"/{die_temp,lsm6dso,lis2mdl,ina219_sys,ina219_sol}.txt
 trap 'sim/stop-sil.sh "$RUN"' EXIT
 

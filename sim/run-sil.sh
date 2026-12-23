@@ -21,6 +21,15 @@ case "${SIM_LINK:-uart}" in
     radio) LINK_PTY=lora.pty ;;
     *) echo "SIM_LINK must be uart or radio, not ${SIM_LINK}" >&2; exit 2 ;;
 esac
+REUSE_GDS=0
+if [ "${SIM_REUSE_GDS:-0}" = 1 ] && grep -qa fprime-gds "/proc/$(cat "$RUN/gds.pid" 2> /dev/null)/cmdline" 2> /dev/null; then
+    REUSE_GDS=1
+    # The running GDS stays on the link it started with.
+    if [ "$(cat "$RUN/gds.link" 2> /dev/null)" != "$LINK_PTY" ]; then
+        echo "the running GDS is not on $LINK_PTY: match SIM_LINK, or stop it with sim/stop-sil.sh" >&2
+        exit 1
+    fi
+fi
 
 # The sim's GDS keeps its uplink sequence number in the run directory, so it never
 # moves the board's Framing/src/sequence_number.bin. `make sim-test` reads the same file.
@@ -53,7 +62,7 @@ for _ in $(seq 50); do
 done
 [ -L "$RUN/$LINK_PTY" ] || { echo "sim did not open $LINK_PTY, see $RUN/sil.log" >&2; exit 1; }
 
-if [ "${SIM_REUSE_GDS:-0}" = 1 ] && grep -qa fprime-gds "/proc/$(cat "$RUN/gds.pid" 2> /dev/null)/cmdline" 2> /dev/null; then
+if [ "$REUSE_GDS" = 1 ]; then
     # The running GDS reopens its pty when the old one closes.
     trap - EXIT
     echo "sim pid $(cat "$RUN/sil.pid"), GDS link $LINK_PTY on $(readlink "$RUN/$LINK_PTY"), reusing gds pid $(cat "$RUN/gds.pid")"
@@ -81,6 +90,7 @@ PYTHONUNBUFFERED=1 setsid "${DRAIN[@]}" "$ROOT/fprime-venv/bin/fprime-gds" "${GU
     --dictionary "$ROOT/build-artifacts-sim/zephyr/fprime-zephyr-deployment/dict/ReferenceDeploymentTopologyDictionary.json" \
     >> "$RUN/gds.log" 2>&1 &
 echo $! > "$RUN/gds.pid"
+echo "$LINK_PTY" > "$RUN/gds.link"
 gds_up() { awk -v start="$GDS_LOG_START" 'NR >= start && /F prime is now running/ { up = 1; exit } END { exit !up }' "$RUN/gds.log"; }
 for _ in $(seq 600); do
     gds_up && break
