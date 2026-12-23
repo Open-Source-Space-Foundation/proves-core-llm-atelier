@@ -6,7 +6,7 @@ What the board is made of:
 
 - `boards/native_sim.overlay` gives every node label that `Main.cpp` and the topology use. Sensors sit on Zephyr's emulated I2C bus, GPIOs on `gpio-emul`, and the flash on a 16 MiB `sim-flash` file with the flight partition map. The SD card is a FAT flash disk on the storage partition.
 - `boards/native_sim.conf` sets 10000 ticks per second like the flight boards. With native_sim's default of 100, every rate group runs 10 times too slow.
-- `sim/` holds the fake devices and their bindings. `lora_sim.c` is a null radio. `rtc_sim.c` is Zephyr's `rtc_emul.c` changed to behave like the flight RV3028 (see its header). `sensor_sim.c` serves the IMU (LSM6DSO and LIS2MDL), the RP2350 die temperature sensor and the two INA219 power monitors. `watchdog_sim.c` stands in for the external watchdog behind the JP6 jumper: it cold-reboots the sim when the Watchdog component stops toggling its pin for 44 s. `gpio_latch_sim.c` stands in for the MCP23017 that switches the face and payload power.
+- `sim/` holds the fake devices and their bindings. `lora_sim.c` is the LoRa radio, with its air on a pty (see [Radio link](#radio-link)). `rtc_sim.c` is Zephyr's `rtc_emul.c` changed to behave like the flight RV3028 (see its header). `sensor_sim.c` serves the IMU (LSM6DSO and LIS2MDL), the RP2350 die temperature sensor and the two INA219 power monitors. `watchdog_sim.c` stands in for the external watchdog behind the JP6 jumper: it cold-reboots the sim when the Watchdog component stops toggling its pin for 44 s. `gpio_latch_sim.c` stands in for the MCP23017 that switches the face and payload power.
 - `sim/` is a Zephyr module, which the root `CMakeLists.txt` adds only for native_sim boards. Each fake has a Kconfig symbol in `sim/Kconfig` that turns on when the overlay has a node with its compatible, and a source line in `sim/CMakeLists.txt`.
 
 Devices with no emulator or fake report "device not ready", and the flight software handles that.
@@ -75,6 +75,29 @@ sim/stop-sil.sh /tmp/sitl
 
 `SIM_GUI_PORT` changes the port. Do not start `make gds` against the sim: it reads the flight dictionary from `fprime-gds.yml` and opens a second connection to the same pty.
 
+### Radio link
+
+By default the GDS talks to the sim over the F' UART (`fprime.pty`). That link has no pacing: the UART chain sends every packet as soon as it is ready, in both directions. On orbit the ground reaches the board only through the LoRa chain, where `downlinkDelay` releases one frame per `DIVIDER` + 1 ticks of the 10 Hz rate group (one per 30 s at the startup sequence's 299), nothing goes out until `lora.TRANSMIT` is enabled, and the half-duplex radio cannot hear while it transmits. A plan that works on the UART can stall on orbit.
+
+`SIM_LINK=radio` attaches the GDS to the radio's air instead:
+
+```sh
+SIM_LINK=radio sim/run-sil.sh /tmp/sitl
+make sim-test SIM_RUN=/tmp/sitl PYTEST_ARGS="--bare-flight-controler-board --with-watchdog-jumper"
+sim/stop-sil.sh /tmp/sitl
+```
+
+`lora_sim.c` puts the radio's air on a second pty, `lora.pty` in the run directory, and carries the frames as the station radio does, without the 4-byte LoRa header:
+
+- Downlink. `lora_send()` holds the modem for the frame's air time at the configured spreading factor, bandwidth and coding rate, then writes the frame.
+- Uplink. The radio cuts the bytes into TC frames by the length field in each frame header. It drops a frame whose air time overlapped one of its own transmissions, and a frame that ended while receive was off.
+
+Each frame leaves a line in the run directory. `lora_tx.log` holds `<uptime ms> <frame hex>` for every frame sent. `lora_rx.log` holds `<uptime ms> <bytes> <fate> <first 40 bytes hex>` for every uplink frame, where the fate is `received`, `collided`, `rx_off`, `oversize` or `partial`. Count `collided` lines to see how many commands the downlink cost. A command sent in the first seconds after boot ends `rx_off`, because the LoRa component has not armed receive yet.
+
+On a fresh flash image the radio stays silent until the startup manager turns it on (`TRANSMIT_ENABLE_TICKS`) or the GDS sends `ReferenceDeployment.lora.TRANSMIT ENABLED`, and then sends one frame per 30 s, so expect a long wait for the first telemetry. Tests that wait on events need timeouts sized for the pacing, or a `downlinkDelay.DIVIDER_PRM_SET` first. In radio mode `run-sil.sh` also drains `fprime.pty`, because the UART chain still writes to it and a full pty stops the sim's clock.
+
+The radio does not model range, fading or noise: every frame that does not collide arrives. It hands back-to-back uplink frames over as fast as the GDS writes them, without spacing them by air time. A downlink frame written while nothing reads `lora.pty` is lost, though `lora_tx.log` still lists it. A ground link model that adds those can sit between the GDS and `lora.pty`.
+
 `run-sil.sh` appends the sim's console to `sil.log` and the GDS output to `gds.log` in the run directory. The flash image `pcr-flash.bin` stays there between runs, so state persists like it does on a board. Delete it for a fresh filesystem. The run directory also holds the sim's own `sequence_number.bin`, so the sim never touches the board's `Framing/src/sequence_number.bin`. On a fresh image, `run-sil.sh` writes `1` to it: the flight software starts with 0 as its last accepted number and rejects a frame that repeats it. `make sim-test` points the tests at the same file. `stop-sil.sh` exits 1 if the sim or the GDS is still running after it stops them.
 
 ### Edit-to-proof loop
@@ -140,7 +163,7 @@ A shell redirect truncates the file before it writes, so a sample can land in be
 - The solar INA219 reads 0 V and 0 A by default, because the sim has no sun.
 - The sensor fakes return the values above, not sensor noise. They accept any sampling rate and ignore it.
 - The sensors behind the TCA9548A mux have no emulator, so they report "device not ready" or fail to read.
-- The LoRa radio drops everything it sends and never receives.
+- The LoRa radio has no range, fading or noise. Only its own transmissions cost it uplink frames.
 - The external watchdog is always fitted, as if JP6 were bridged. It reboots the sim 44 s after the toggling stops, the time measured on a v5e bench board.
 - No bootloader runs, so an OTA image written by `FlashWorker` is never swapped in, and `TRIGGER_BOOTLOADER` does nothing and never responds.
 - When the sim exits at `-stop_at`, static destructors run and `CameraHandler`'s destructor crashes the process with exit code 139. Reboots and `kill` are not affected.

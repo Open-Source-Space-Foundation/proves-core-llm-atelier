@@ -11,6 +11,9 @@ if(CONFIG_PROVES_CLOCK_SIM)
   # The host half needs the host libc, which only the runner links.
   target_sources(native_simulator INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/clock_sim_host.c)
 endif()
+if(CONFIG_PROVES_LORA_SIM)
+  target_sources(native_simulator INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/lora_sim_host.c)
+endif()
 # rtc_sim.c is a copy of Zephyr's rtc_emul.c and uses that directory's private headers
 zephyr_library_include_directories(${ZEPHYR_BASE}/drivers/rtc)
 

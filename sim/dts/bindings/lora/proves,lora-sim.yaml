@@ -1,5 +1,13 @@
-description: Null LoRa radio for native_sim. Sends are dropped and nothing is received.
+description: |
+  LoRa radio for native_sim whose air is a UART (a native pty): frames sent leave on it after their air time,
+  and TC frames arriving on it are received unless they overlapped a transmission.
 
 compatible: "proves,lora-sim"
 
 include: base.yaml
+
+properties:
+  uart:
+    type: phandle
+    required: true
+    description: The UART that carries the radio's frames to and from the ground link model.
