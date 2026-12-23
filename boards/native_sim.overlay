@@ -121,8 +121,16 @@
 		timeout-ms = <44000>;
 	};
 
+	/* The LoRa radio's air (sim/lora_sim.c): a ground link on the host carries its frames. */
+	lora_air: uart_3 {
+		status = "okay";
+		compatible = "zephyr,native-pty-uart";
+		current-speed = <0>;
+	};
+
 	lora0: lora_sim {
 		compatible = "proves,lora-sim";
+		uart = <&lora_air>;
 	};
 };
 
