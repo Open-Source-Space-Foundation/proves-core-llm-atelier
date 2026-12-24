@@ -3,7 +3,7 @@ name: bench
 # TEMPORARY DIAGNOSTIC VERSION, on the B20 diagnostic branch only. Never merge.
 # The firmware on this branch stops at the first fault instead of rebooting and
 # fills every stack with 0xaa. This workflow builds it, flashes the UART bench,
-# runs the UART integration tests to exercise the threads, then halts the core
+# runs the UART integration tests and then RF uplinks to exercise the threads, then halts the core
 # over SWD and prints any fault state and every thread stack's high-water mark.
 # It runs only when dispatched from the Actions tab on this branch.
 on:
@@ -80,9 +80,12 @@ jobs:
 
   diag-uart:
     needs: build
+    # The radio bench: the readout must follow real LoRa uplinks, whose receive
+    # callback runs on the system workqueue.
     runs-on:
       - integration
-    timeout-minutes: 35
+      - integration-radio
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -114,6 +117,47 @@ jobs:
           ./tools/ci/kill-ci-processes.sh
           fuser -k /dev/ttyBOARD 2>/dev/null || true
 
+      - name: Sync the LoRa sequence number over UART
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          nohup make gds-integration UART_DEVICE=/dev/ttyBOARD > gds-sync.log 2>&1 &
+          echo $! > server-sync.pid
+          sleep 5
+          make test-integration FILTER=sync_sequence_number PYTEST_ARGS=--sync-deframer=lora
+          kill $(cat server-sync.pid) 2>/dev/null || true
+          ./tools/ci/kill-ci-processes.sh
+          fuser -k /dev/ttyBOARD 2>/dev/null || true
+
+      - name: Send RF uplinks (load the system workqueue)
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          # The radio fixture uplinks DIVIDER_PRM_SET and lora.TRANSMIT over RF,
+          # then the sync test sends more. Each received frame runs the whole
+          # uplink chain on the system workqueue.
+          PASSTHROUGH_TTY=""
+          for d in /sys/bus/usb/devices/*/idVendor; do
+            v=$(cat "$d" 2>/dev/null); p=$(cat "${d%idVendor}idProduct" 2>/dev/null)
+            [ "$v" = "0028" ] && [ "$p" = "000f" ] && continue
+            for ifn in "${d%/idVendor}"/*:*; do
+              [ "$(cat "$ifn/bInterfaceClass" 2>/dev/null)" = "02" ] || continue
+              tty=$(ls "$ifn/tty/" 2>/dev/null | head -1); [ -z "$tty" ] && continue
+              case "$(cat "$ifn/interface" 2>/dev/null | tr '[:upper:]' '[:lower:]')" in
+                *cdc2*|*data*) PASSTHROUGH_TTY="/dev/$tty";;
+              esac
+              [ -z "$PASSTHROUGH_TTY" ] && FALLBACK="/dev/$tty"
+            done
+          done
+          PASSTHROUGH_TTY=${PASSTHROUGH_TTY:-$FALLBACK}
+          echo "LoRa passthrough: $PASSTHROUGH_TTY"
+          nohup make gds-integration UART_DEVICE="$PASSTHROUGH_TTY" > gds-rf.log 2>&1 &
+          echo $! > server-rf.pid
+          sleep 15
+          make test-integration FILTER=sync_sequence_number PYTEST_ARGS=--with-radio
+          kill $(cat server-rf.pid) 2>/dev/null || true
+          ./tools/ci/kill-ci-processes.sh
+
       - name: Read the fault state and stack high-water marks over SWD
         if: always()
         timeout-minutes: 5
@@ -130,6 +174,8 @@ jobs:
           path: |
             diag-readout.log
             gds.log
+            gds-sync.log
+            gds-rf.log
             logs
             !logs/**/*.xlsx
           if-no-files-found: ignore
