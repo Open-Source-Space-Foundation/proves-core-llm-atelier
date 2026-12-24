@@ -54,6 +54,18 @@ class DetumbleManagerTester final : public DetumbleManagerGTestBase {
     //! B-dot uses the time the samples really span: one read per 20 ms tick, not the 10 ms output period
     void testBDotUsesTickSpacing();
 
+    //! A duration whose useconds is 1 s or more is read as the longer interval, without an assert
+    void testOverlongUsecondsCarryIntoSeconds();
+
+    //! Setting a deadband threshold announces that parameter alone
+    void testDeadbandParamSetAnnouncesOnlyItself();
+
+    //! A coil parameter set after boot is used by the next B-dot pulse
+    void testCoilParameterAppliesWithoutReboot();
+
+    //! The strategy picked each cycle is telemetered, and IDLE once disabled
+    void testStrategyIsTelemetered();
+
   private:
     // ----------------------------------------------------------------------
     // Handler overrides for typed from ports

@@ -222,20 +222,16 @@ telemetry packets ReferenceDeploymentPackets {
     # X+ coil parameters
     detumbleManager.XPlusVoltageParam
     detumbleManager.XPlusResistanceParam
-    detumbleManager.XPlusTurnsParam
     detumbleManager.XPlusLengthParam
     detumbleManager.XPlusWidthParam
-    detumbleManager.XPlusShapeParam
   }
 
   packet DetumbleXMinusCoilParams id 19 group 6 {
     # X- coil parameters
     detumbleManager.XMinusVoltageParam
     detumbleManager.XMinusResistanceParam
-    detumbleManager.XMinusTurnsParam
     detumbleManager.XMinusLengthParam
     detumbleManager.XMinusWidthParam
-    detumbleManager.XMinusShapeParam
     detumbleManager.XTurnsParam
   }
 
@@ -243,20 +239,16 @@ telemetry packets ReferenceDeploymentPackets {
     # Y+ coil parameters
     detumbleManager.YPlusVoltageParam
     detumbleManager.YPlusResistanceParam
-    detumbleManager.YPlusTurnsParam
     detumbleManager.YPlusLengthParam
     detumbleManager.YPlusWidthParam
-    detumbleManager.YPlusShapeParam
   }
 
   packet DetumbleYMinusCoilParams id 21 group 6 {
     # Y- coil parameters
     detumbleManager.YMinusVoltageParam
     detumbleManager.YMinusResistanceParam
-    detumbleManager.YMinusTurnsParam
     detumbleManager.YMinusLengthParam
     detumbleManager.YMinusWidthParam
-    detumbleManager.YMinusShapeParam
     detumbleManager.YTurnsParam
   }
 
@@ -264,9 +256,7 @@ telemetry packets ReferenceDeploymentPackets {
     # Z- coil parameters
     detumbleManager.ZMinusVoltageParam
     detumbleManager.ZMinusResistanceParam
-    detumbleManager.ZMinusTurnsParam
     detumbleManager.ZMinusDiameterParam
-    detumbleManager.ZMinusShapeParam
     detumbleManager.ZTurnsParam
   }
 

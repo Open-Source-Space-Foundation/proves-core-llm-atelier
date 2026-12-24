@@ -1,9 +1,4 @@
 module Components {
-    enum CoilShape {
-        RECTANGULAR, @< Rectangular coil shape
-        CIRCULAR,    @< Circular coil shape
-    }
-
     enum DetumbleMode {
         DISABLED, @< Manual override, coils forced off
         AUTO,     @< Automatic detumbling based on angular velocity
@@ -75,6 +70,8 @@ module Components {
         param HYSTERESIS_AXIS: HysteresisAxis default HysteresisAxis.X_AXIS id 42
 
         ### Magnetorquer Properties Parameters ###
+        # Ids 33-37 held the retired X_PLUS/X_MINUS/Y_PLUS/Y_MINUS/Z_MINUS_SHAPE params. Saved parameter files may
+        # still carry them, so do not reuse these ids.
 
         @ Number of turns for all coils on the X Axis
         param X_TURNS: F64 default 96.0 id 11
@@ -85,39 +82,34 @@ module Components {
         @ Number of turns for all coils on the Z Axis
         param Z_TURNS: F64 default 153.0 id 31
 
-        # --- X+ Coil ---
+        # --- X+ Coil (rectangular) ---
         param X_PLUS_VOLTAGE: F64 default 3.3 id 9
         param X_PLUS_RESISTANCE: F64 default 13 id 10
         param X_PLUS_LENGTH: F64 default 0.053 id 12
         param X_PLUS_WIDTH: F64 default 0.045 id 13
-        param X_PLUS_SHAPE: CoilShape default CoilShape.RECTANGULAR id 33
 
-        # --- X- Coil ---
+        # --- X- Coil (rectangular) ---
         param X_MINUS_VOLTAGE: F64 default 3.3 id 14
         param X_MINUS_RESISTANCE: F64 default 13 id 15
         param X_MINUS_LENGTH: F64 default 0.053 id 17
         param X_MINUS_WIDTH: F64 default 0.045 id 18
-        param X_MINUS_SHAPE: CoilShape default CoilShape.RECTANGULAR id 34
 
-        # --- Y+ Coil ---
+        # --- Y+ Coil (rectangular) ---
         param Y_PLUS_VOLTAGE: F64 default 3.3 id 19
         param Y_PLUS_RESISTANCE: F64 default 13 id 20
         param Y_PLUS_LENGTH: F64 default 0.053 id 22
         param Y_PLUS_WIDTH: F64 default 0.045 id 23
-        param Y_PLUS_SHAPE: CoilShape default CoilShape.RECTANGULAR id 35
 
-        # --- Y- Coil ---
+        # --- Y- Coil (rectangular) ---
         param Y_MINUS_VOLTAGE: F64 default 3.3 id 24
         param Y_MINUS_RESISTANCE: F64 default 13 id 25
         param Y_MINUS_LENGTH: F64 default 0.053 id 27
         param Y_MINUS_WIDTH: F64 default 0.045 id 28
-        param Y_MINUS_SHAPE: CoilShape default CoilShape.RECTANGULAR id 36
 
-        # --- Z- Coil ---
+        # --- Z- Coil (circular) ---
         param Z_MINUS_VOLTAGE: F64 default 3.3 id 29
         param Z_MINUS_RESISTANCE: F64 default 150.7 id 30
         param Z_MINUS_DIAMETER: F64 default 0.05755 id 32
-        param Z_MINUS_SHAPE: CoilShape default CoilShape.CIRCULAR id 37
 
         ### Ports ###
 
@@ -228,9 +220,6 @@ module Components {
         @ Event when X_MINUS_RESISTANCE parameter is set
         event XMinusResistanceParamSet(value: F64) severity activity high format "X_MINUS_RESISTANCE parameter set to {} Ω."
 
-        @ Event when X_MINUS_SHAPE parameter is set
-        event XMinusShapeParamSet(value: CoilShape) severity activity high format "X_MINUS_SHAPE parameter set to {}."
-
         @ Event when X_MINUS_VOLTAGE parameter is set
         event XMinusVoltageParamSet(value: F64) severity activity high format "X_MINUS_VOLTAGE parameter set to {} V."
 
@@ -242,9 +231,6 @@ module Components {
 
         @ Event when X_PLUS_RESISTANCE parameter is set
         event XPlusResistanceParamSet(value: F64) severity activity high format "X_PLUS_RESISTANCE parameter set to {} Ω."
-
-        @ Event when X_PLUS_SHAPE parameter is set
-        event XPlusShapeParamSet(value: CoilShape) severity activity high format "X_PLUS_SHAPE parameter set to {}."
 
         @ Event when X_PLUS_VOLTAGE parameter is set
         event XPlusVoltageParamSet(value: F64) severity activity high format "X_PLUS_VOLTAGE parameter set to {} V."
@@ -261,9 +247,6 @@ module Components {
         @ Event when Y_MINUS_RESISTANCE parameter is set
         event YMinusResistanceParamSet(value: F64) severity activity high format "Y_MINUS_RESISTANCE parameter set to {} Ω."
 
-        @ Event when Y_MINUS_SHAPE parameter is set
-        event YMinusShapeParamSet(value: CoilShape) severity activity high format "Y_MINUS_SHAPE parameter set to {}."
-
         @ Event when Y_MINUS_VOLTAGE parameter is set
         event YMinusVoltageParamSet(value: F64) severity activity high format "Y_MINUS_VOLTAGE parameter set to {} V."
 
@@ -275,9 +258,6 @@ module Components {
 
         @ Event when Y_PLUS_RESISTANCE parameter is set
         event YPlusResistanceParamSet(value: F64) severity activity high format "Y_PLUS_RESISTANCE parameter set to {} Ω."
-
-        @ Event when Y_PLUS_SHAPE parameter is set
-        event YPlusShapeParamSet(value: CoilShape) severity activity high format "Y_PLUS_SHAPE parameter set to {}."
 
         @ Event when Y_PLUS_VOLTAGE parameter is set
         event YPlusVoltageParamSet(value: F64) severity activity high format "Y_PLUS_VOLTAGE parameter set to {} V."
@@ -293,9 +273,6 @@ module Components {
 
         @ Event when Z_MINUS_RESISTANCE parameter is set
         event ZMinusResistanceParamSet(value: F64) severity activity high format "Z_MINUS_RESISTANCE parameter set to {} Ω."
-
-        @ Event when Z_MINUS_SHAPE parameter is set
-        event ZMinusShapeParamSet(value: CoilShape) severity activity high format "Z_MINUS_SHAPE parameter set to {}."
 
         @ Event when Z_MINUS_VOLTAGE parameter is set
         event ZMinusVoltageParamSet(value: F64) severity activity high format "Z_MINUS_VOLTAGE parameter set to {} V."
@@ -350,17 +327,11 @@ module Components {
         @ X+ coil resistance (Ω)
         telemetry XPlusResistanceParam: F64
 
-        @ X+ coil number of turns
-        telemetry XPlusTurnsParam: F64
-
         @ X+ coil length (m)
         telemetry XPlusLengthParam: F64
 
         @ X+ coil width (m)
         telemetry XPlusWidthParam: F64
-
-        @ X+ coil shape
-        telemetry XPlusShapeParam: CoilShape
 
         @ X- coil voltage (V)
         telemetry XMinusVoltageParam: F64
@@ -368,17 +339,11 @@ module Components {
         @ X- coil resistance (Ω)
         telemetry XMinusResistanceParam: F64
 
-        @ X- coil number of turns
-        telemetry XMinusTurnsParam: F64
-
         @ X- coil length (m)
         telemetry XMinusLengthParam: F64
 
         @ X- coil width (m)
         telemetry XMinusWidthParam: F64
-
-        @ X- coil shape
-        telemetry XMinusShapeParam: CoilShape
 
         @ X coils turns
         telemetry XTurnsParam: F64
@@ -389,17 +354,11 @@ module Components {
         @ Y+ coil resistance (Ω)
         telemetry YPlusResistanceParam: F64
 
-        @ Y+ coil number of turns
-        telemetry YPlusTurnsParam: F64
-
         @ Y+ coil length (m)
         telemetry YPlusLengthParam: F64
 
         @ Y+ coil width (m)
         telemetry YPlusWidthParam: F64
-
-        @ Y+ coil shape
-        telemetry YPlusShapeParam: CoilShape
 
         @ Y- coil voltage (V)
         telemetry YMinusVoltageParam: F64
@@ -407,17 +366,11 @@ module Components {
         @ Y- coil resistance (Ω)
         telemetry YMinusResistanceParam: F64
 
-        @ Y- coil number of turns
-        telemetry YMinusTurnsParam: F64
-
         @ Y- coil length (m)
         telemetry YMinusLengthParam: F64
 
         @ Y- coil width (m)
         telemetry YMinusWidthParam: F64
-
-        @ Y- coil shape
-        telemetry YMinusShapeParam: CoilShape
 
         @ Y axis coil turns
         telemetry YTurnsParam: F64
@@ -428,14 +381,8 @@ module Components {
         @ Z- coil resistance (Ω)
         telemetry ZMinusResistanceParam: F64
 
-        @ Z- coil number of turns
-        telemetry ZMinusTurnsParam: F64
-
         @ Z- coil diameter (m)
         telemetry ZMinusDiameterParam: F64
-
-        @ Z- coil shape
-        telemetry ZMinusShapeParam: CoilShape
 
         @ Z axis coil turns
         telemetry ZTurnsParam: F64
