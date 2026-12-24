@@ -24,6 +24,7 @@ import re
 import statistics
 import subprocess
 import sys
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 
@@ -295,15 +296,25 @@ def render_markdown(summary: dict, pulls: list[PullMetrics]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _gh_api(path: str) -> list | dict:
+    """Run one gh api GET, retrying transient failures."""
+    for attempt in range(3):
+        try:
+            return json.loads(subprocess.check_output(["gh", "api", path]))
+        except subprocess.CalledProcessError:
+            if attempt == 2:
+                raise
+            time.sleep(10 * (attempt + 1))
+    raise AssertionError("unreachable")
+
+
 def gh_get(path: str) -> list | dict:
     """GET a REST path with the gh CLI, paging list results by hand."""
     if "per_page" not in path:
-        return json.loads(subprocess.check_output(["gh", "api", path]))
+        return _gh_api(path)
     items, page = [], 1
     while True:
-        batch = json.loads(
-            subprocess.check_output(["gh", "api", f"{path}&page={page}"])
-        )
+        batch = _gh_api(f"{path}&page={page}")
         items += batch
         if len(batch) < 100:
             return items
