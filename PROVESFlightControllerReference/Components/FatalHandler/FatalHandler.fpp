@@ -1,12 +1,10 @@
 module Components {
 
-  @ Handles FATAL calls
+  @ Reboots the board on a FATAL event
   passive component FatalHandler {
 
     @ FATAL event receive port
     sync input port FatalReceive: Svc.FatalEvent
-
-    output port stopWatchdog: Fw.Signal
 
   }
 

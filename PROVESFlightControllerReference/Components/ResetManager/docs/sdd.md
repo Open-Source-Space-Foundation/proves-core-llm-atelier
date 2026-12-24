@@ -21,10 +21,22 @@ The ResetManager component can be triggered in two ways:
    - **Via Port**: Another component calls the `coldReset` or `warmReset` port
 3. The component:
    - Logs the appropriate event (`INITIATE_COLD_RESET` or `INITIATE_WARM_RESET`)
-   - Calls the Zephyr `sys_reboot()` function with the appropriate reset type
-   - System resets (command response is not received)
+   - Signals `prepareForReboot`, so the next boot is a clean one (no SYSTEM_FAULT safe mode)
+   - **Warm**: calls `sys_reboot(SYS_REBOOT_WARM)`, which resets the MCU at once. The command response is not received.
+   - **Cold**: stops feeding the external watchdog (`stopWatchdog`), which power-cycles the whole board, peripherals included, about 44 s later. With JP6 open there is no external watchdog, so a 60 s timer resets the MCU instead. The command responds `OK` and the board keeps running until the power cycle.
 
-**Note**: After initiating a reset, the command response will indicate `EXECUTION_ERROR` since the system will reset before the response can be transmitted.
+`sys_reboot(SYS_REBOOT_COLD)` is not used for a cold reset: on the RP2350 it only resets the MCU, the same as a warm reset, and leaves a stuck I2C device stuck.
+
+### Fault injection
+
+`INJECT_FAULT(kind)` raises a fault on purpose so tests can prove each fault path reboots the board (`test/int/fault_reboot_test.py`). Every kind reboots at once, without `prepareForReboot`, so ModeManager boots into SYSTEM_FAULT safe mode:
+
+| Kind | Path to the reboot |
+|---|---|
+| `FATAL_EVENT` | FATAL event -> FatalHandler -> `sys_reboot` |
+| `FAILED_ASSERT` | FW_ASSERT -> `abort` -> `k_panic` -> `k_sys_fatal_error_handler` (FatalHandler.cpp) on the flight board; AssertFatalAdapter FATAL -> FatalHandler on native_sim |
+| `KERNEL_PANIC` | `k_panic` -> `k_sys_fatal_error_handler` |
+| `STACK_OVERFLOW` | PSPLIM stack guard fault -> `k_sys_fatal_error_handler`. Flight board only: native_sim has no stack guard, so the command fails with `FaultNotTriggered`. |
 
 ## Class Diagram
 
@@ -53,6 +65,7 @@ classDiagram
 |---|---|---|
 | coldReset | sync input | Triggers a cold reset of the system |
 | warmReset | sync input | Triggers a warm reset of the system |
+| stopWatchdog | output | Stops the external watchdog so it power-cycles the board (cold reset) |
 | prepareForReboot | output [3] | Signalled to every connected component before `sys_reboot` so it can persist state: ModeManager sets its clean-shutdown flag; the TcSecurityDeframer instances flush the anti-replay sequence number so the frame that commanded the reboot is not replayable after it. Unconnected indices are skipped. |
 
 ## Sequence Diagrams
@@ -67,10 +80,10 @@ sequenceDiagram
 
     Ground Station->>ResetManager: COLD_RESET command
     ResetManager->>ResetManager: Log INITIATE_COLD_RESET event
-    ResetManager->>Zephyr RTOS: sys_reboot(SYS_REBOOT_COLD)
-    Zephyr RTOS->>Hardware: Initiate cold reset
-    Note over Hardware: System resets
-    ResetManager-->>Ground Station: EXECUTION_ERROR response (not received)
+    ResetManager->>Hardware: Stop toggling the external watchdog
+    ResetManager-->>Ground Station: OK response
+    Note over Hardware: ~44 s later the external watchdog power-cycles the board
+    Note over Zephyr RTOS: With JP6 open, sys_reboot after 60 s instead
 ```
 
 ### Warm Reset via Port

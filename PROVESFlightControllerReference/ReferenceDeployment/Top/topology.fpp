@@ -521,9 +521,12 @@ module ReferenceDeployment {
 
     }
 
-    connections FatalHandler {
-      CdhCore.fatalHandler.stopWatchdog -> watchdog.stop
-
+    connections ResetManager {
+      # COLD_RESET stops feeding the external watchdog so it power-cycles the board
+      resetManager.stopWatchdog -> watchdog.stop
+      # INJECT_FAULT persists the anti-replay counters first, without marking a clean shutdown
+      resetManager.persistReplayCounter[0] -> ComCcsdsUart.tcSecurityDeframer.prepareForReboot
+      resetManager.persistReplayCounter[1] -> ComCcsdsLora.tcSecurityDeframer.prepareForReboot
     }
 
   }

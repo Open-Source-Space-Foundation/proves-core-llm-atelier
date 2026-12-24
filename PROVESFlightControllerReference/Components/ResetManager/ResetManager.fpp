@@ -1,8 +1,17 @@
 module Components {
+    @ Kind of fault INJECT_FAULT raises, to prove that each fault path reboots the board
+    enum FaultKind {
+        FATAL_EVENT = 0 @< A FATAL event, handled by FatalHandler
+        FAILED_ASSERT = 1 @< A failed FW_ASSERT
+        KERNEL_PANIC = 2 @< A Zephyr kernel fatal error (k_panic)
+        STACK_OVERFLOW = 3 @< A thread stack overflow, caught by the hardware stack guard
+    }
+
     @ Component to soft reset the satellite
     passive component ResetManager {
 
-        @ Command to initiate a cold reset
+        @ Command to power-cycle the board: stop feeding the external watchdog so it cuts power,
+        @ and reset the MCU after COLD_RESET_FALLBACK_MS if no watchdog is fitted (JP6 open)
         sync command COLD_RESET()
 
         @ Command to initiate a warm reset
@@ -14,6 +23,18 @@ module Components {
         @ Event indicating that a warm reset has been initiated
         event INITIATE_WARM_RESET() severity activity high id 1 format "Initiating warm reset"
 
+        @ Command to raise a fault on purpose. Every kind must reboot the board into SYSTEM_FAULT safe mode.
+        sync command INJECT_FAULT(kind: FaultKind)
+
+        @ A fault is about to be injected
+        event FaultInjected(kind: FaultKind) severity warning high id 2 format "Injecting fault {}"
+
+        @ The FATAL raised by INJECT_FAULT(FATAL_EVENT)
+        event InjectedFatal() severity fatal id 3 format "Injected FATAL"
+
+        @ The injected fault returned instead of rebooting the board
+        event FaultNotTriggered(kind: FaultKind) severity warning high id 4 format "Fault {} did not reboot the board"
+
         @ Port to invoke a cold reset
         sync input port coldReset: Fw.Signal
 
@@ -23,6 +44,14 @@ module Components {
         @ Ports notified before reboot so components can persist state (ModeManager sets its clean
         @ shutdown flag; TcSecurityDeframer instances flush the anti-replay sequence number)
         output port prepareForReboot: [3] Fw.Signal
+
+        @ Ports that make the TcSecurityDeframer instances persist their anti-replay counter before INJECT_FAULT,
+        @ so the captured INJECT_FAULT frame cannot be replayed after the reboot. Not prepareForReboot: that would
+        @ also mark a clean shutdown, and the fault must boot into SYSTEM_FAULT safe mode.
+        output port persistReplayCounter: [2] Fw.Signal
+
+        @ Port to stop feeding the external watchdog, which then power-cycles the board
+        output port stopWatchdog: Fw.Signal
 
         ###############################################################################
         # Standard AC Ports: Required for Channels, Events, Commands, and Parameters  #

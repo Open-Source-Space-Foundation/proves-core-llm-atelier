@@ -516,8 +516,8 @@ def test_safe_08_clean_reboot_no_safe_mode(
     assert mode == MODE_NORMAL, "Should be in NORMAL mode before reboot"
 
     # Issue reboot command (this will disconnect GDS)
-    logger.info("Issuing COLD_RESET command - GDS will disconnect")
-    fprime_test_api.send_command("ReferenceDeployment.resetManager.COLD_RESET", [])
+    logger.info("Issuing WARM_RESET command - GDS will disconnect")
+    fprime_test_api.send_command("ReferenceDeployment.resetManager.WARM_RESET", [])
 
     # --- MANUAL STEP: Reconnect GDS after reboot ---
     logger.info("MANUAL: Reconnect GDS after board reboots")
