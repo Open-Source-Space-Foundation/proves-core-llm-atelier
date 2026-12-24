@@ -14,6 +14,7 @@ from agent_metrics import (  # noqa: E402
     find_ticket,
     parse_cost,
     parse_record,
+    split_shared_sessions,
     summarize,
 )
 
@@ -156,3 +157,31 @@ def test_cost_record_needs_a_known_role():
     assert parse_cost("no record") is None
     with pytest.raises(ValueError):
         parse_cost('<!-- agent-cost {"session": "s", "role": "boss", "usd": 1} -->')
+
+
+def test_session_shared_by_two_prs_is_not_counted_twice():
+    first = pull(14, build_rounds(records(ROUND_2)))
+    second = pull(18, build_rounds(records(ROUND_2)))
+    cost = '<!-- agent-cost {{"session": "s1", "role": "fixer", "usd": {}}} -->'
+    apply_costs(
+        first,
+        [{"at": "2026-12-24T08:50:00Z", "commit": "", "body": cost.format(12.16)}],
+    )
+    apply_costs(
+        second,
+        [{"at": "2026-12-24T09:20:00Z", "commit": "", "body": cost.format(19.90)}],
+    )
+    split_shared_sessions([second, first])
+    assert (first.cost_usd, second.cost_usd) == (12.16, 7.74)
+
+
+def test_cost_record_without_a_number_is_skipped():
+    pr = pull(19, build_rounds(records(ROUND_2)))
+    apply_costs(
+        pr,
+        records(
+            '<!-- agent-cost {"session": "s", "role": "fixer", "usd": null} -->',
+            '<!-- agent-cost {"session": "s", "role": "fixer", "usd": 3.5} -->',
+        ),
+    )
+    assert pr.cost_usd == 3.5
