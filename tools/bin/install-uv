@@ -21,9 +21,11 @@ installed() {
     [ "$name" = uv ] && [ "$reported" = "$version" ]
 }
 
+# The bench network resets connections in bursts, so the waits grow to about
+# two and a half minutes in all.
 download() {
-    local tmp=$1 attempt
-    for attempt in 1 2 3; do
+    local tmp=$1 attempt wait=10
+    for attempt in 1 2 3 4 5; do
         rm -rf "${tmp:?}/bin"
         # Save the installer before running it: piped into sh, a cut-off
         # download runs half a script.
@@ -33,8 +35,9 @@ download() {
             installed "$tmp/bin"; then
             return 0
         fi
-        echo "uv $version download failed (attempt $attempt of 3)" >&2
-        sleep $((attempt * 5))
+        echo "uv $version download failed (attempt $attempt of 5)" >&2
+        [ "$attempt" -lt 5 ] && sleep "$wait"
+        wait=$((wait * 2))
     done
     return 1
 }
