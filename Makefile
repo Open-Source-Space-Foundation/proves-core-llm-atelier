@@ -528,6 +528,8 @@ make-ci-spacecraft-id: ## Generate a unique spacecraft ID for CI builds (also re
 
 # Same source as `make build`, but OTA_BUILD_ID shows up in ProjectVersion: F'
 # derives it from `git describe`, so tag HEAD for the duration of the build.
+# The tag is lightweight: a machine that signs tags by default would otherwise
+# stop to ask for a tag message.
 # Overwrites the `make build` outputs with this image -- copy those out first.
 OTA_IMAGE ?= $(shell pwd)/build-ota-test/ota-test-image.signed.bin
 OTA_VERSION_FILES = $(BUILD_DIR)/versions/version.cpp $(BUILD_DIR)/versions/version.hpp $(BUILD_DIR)/versions/version.json
@@ -536,7 +538,7 @@ OTA_VERSION_FILES = $(BUILD_DIR)/versions/version.cpp $(BUILD_DIR)/versions/vers
 ota-test-image: submodules zephyr fprime-venv generate-if-needed ## Build a version-marked signed image for the OTA test (OTA_BUILD_ID=<id>)
 	@[ -n "$(OTA_BUILD_ID)" ] || { echo "Usage: make ota-test-image OTA_BUILD_ID=<id>"; exit 1; }
 	@TAG="ota-test-$(OTA_BUILD_ID)"; \
-	  git tag -f "$$TAG" >/dev/null || exit 1; \
+	  git -c tag.gpgSign=false tag -f "$$TAG" >/dev/null || exit 1; \
 	  trap 'git tag -d "'"$$TAG"'" >/dev/null; rm -f $(OTA_VERSION_FILES)' EXIT INT TERM; \
 	  rm -f $(OTA_VERSION_FILES); \
 	  $(UV_RUN) fprime-util build || exit 1; \
