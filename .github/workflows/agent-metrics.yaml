@@ -1,0 +1,50 @@
+name: agent-metrics
+
+# The agent review loop's ledger (docs/agents/review-record.md).
+# ledger: a fix PR into a batch branch passes only once a review round with no
+#   blocking findings is on it, and every ledger record parses.
+# report: weekly metrics over every PR, in the job summary and as JSON.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  pull_request_review:
+    types: [submitted, edited]
+  schedule:
+    - cron: "0 14 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  ledger:
+    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_review'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Review ledger
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: python3 tools/agent_metrics.py --repo "$GITHUB_REPOSITORY" check "$PR" --base-prefix batch/
+
+  report:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Test the metrics tool
+        run: pipx run pytest -q -c /dev/null tools/tests/test_agent_metrics.py
+      - name: Report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/agent_metrics.py --repo "$GITHUB_REPOSITORY" report --json agent-metrics.json --markdown "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: agent-metrics
+          path: agent-metrics.json
