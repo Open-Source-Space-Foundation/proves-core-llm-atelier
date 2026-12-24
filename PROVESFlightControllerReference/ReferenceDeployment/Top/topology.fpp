@@ -301,6 +301,7 @@ module ReferenceDeployment {
       rateGroup1Hz.RateGroupMemberOut[16] -> modeManager.run
       rateGroup1Hz.RateGroupMemberOut[17] -> adcs.run
       rateGroup1Hz.RateGroupMemberOut[18] -> thermalManager.run
+      rateGroup1Hz.RateGroupMemberOut[19] -> rtcManager.run
       # A sequencer's schedIn queue asserts when full. At 1 Hz its 20 slots outlast the 5 s health-ping FATAL, so a
       # stalled sequencer ends in a health FATAL, not a queue-full assert.
       rateGroup1Hz.RateGroupMemberOut[22] -> cmdSeq.schedIn
@@ -508,15 +509,14 @@ module ReferenceDeployment {
       # This ordering ensures that software indices correspond to the hardware arrangement for easier maintenance and debugging.
       # face4 = index 0, face0 = index 1, face1 = index 2, face2 = index 3
       # face3 = index 4, face5 = index 5, payloadPower = index 6, payloadBattery = index 7
-      # TODO(ALLTEAMS): Configure the faces you want to automatically turn on
-      # modeManager.loadSwitchTurnOn[0] -> face4LoadSwitch.turnOn
-      # modeManager.loadSwitchTurnOn[1] -> face0LoadSwitch.turnOn
-      # modeManager.loadSwitchTurnOn[2] -> face1LoadSwitch.turnOn
-      # modeManager.loadSwitchTurnOn[3] -> face2LoadSwitch.turnOn
-      # modeManager.loadSwitchTurnOn[4] -> face3LoadSwitch.turnOn
-      # modeManager.loadSwitchTurnOn[5] -> face5LoadSwitch.turnOn
-      # modeManager.loadSwitchTurnOn[6] -> payloadPowerLoadSwitch.turnOn
-      # modeManager.loadSwitchTurnOn[7] -> payloadBatteryLoadSwitch.turnOn
+      # Safe-mode exit and a NORMAL boot power the six faces (MM0006). ModeManager has no turn-on port for the
+      # payload switches, so payloads stay off until they are commanded.
+      modeManager.loadSwitchTurnOn[0] -> face4LoadSwitch.turnOn
+      modeManager.loadSwitchTurnOn[1] -> face0LoadSwitch.turnOn
+      modeManager.loadSwitchTurnOn[2] -> face1LoadSwitch.turnOn
+      modeManager.loadSwitchTurnOn[3] -> face2LoadSwitch.turnOn
+      modeManager.loadSwitchTurnOn[4] -> face3LoadSwitch.turnOn
+      modeManager.loadSwitchTurnOn[5] -> face5LoadSwitch.turnOn
 
       modeManager.loadSwitchTurnOff[0] -> face4LoadSwitch.turnOff
       modeManager.loadSwitchTurnOff[1] -> face0LoadSwitch.turnOff
@@ -529,9 +529,13 @@ module ReferenceDeployment {
 
     }
 
-    connections FatalHandler {
-      CdhCore.fatalHandler.stopWatchdog -> watchdog.stop
-
+    connections ResetManager {
+      # COLD_RESET stops feeding the external watchdog so it power-cycles the board
+      resetManager.stopWatchdog -> watchdog.stop
+      resetManager.clearQuickFaults -> CdhCore.fatalHandler.clearQuickFaults
+      # INJECT_FAULT persists the anti-replay counters first, without marking a clean shutdown
+      resetManager.persistReplayCounter[0] -> ComCcsdsUart.tcSecurityDeframer.prepareForReboot
+      resetManager.persistReplayCounter[1] -> ComCcsdsLora.tcSecurityDeframer.prepareForReboot
     }
 
   }

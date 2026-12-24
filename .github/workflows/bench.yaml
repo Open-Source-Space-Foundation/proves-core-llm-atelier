@@ -325,10 +325,11 @@ jobs:
           BOOTSTRAP_GDS_PID=$!
           echo $BOOTSTRAP_GDS_PID > server-bootstrap.pid
           sleep 5
-          # Sync against the LoRa deframer instance: the radio traffic that
-          # follows is validated by it, not by the UART instance this
-          # bootstrap link talks through.
-          make test-integration FILTER=sync_sequence_number PYTEST_ARGS=--sync-deframer=lora
+          # Each deframer keeps its own anti-replay counter. FORMAT goes over
+          # this UART link, so sync to the UART deframer; otherwise the UART
+          # counter left by the previous job rejects FORMAT as a replay. The
+          # LoRa sync happens after the power cycle below.
+          make test-integration FILTER=sync_sequence_number PYTEST_ARGS=--sync-deframer=uart
           make test-integration FILTER=format_filesystem
           kill $BOOTSTRAP_GDS_PID 2>/dev/null || true
           rm -f server-bootstrap.pid

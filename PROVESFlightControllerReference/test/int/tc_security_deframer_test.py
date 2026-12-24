@@ -56,11 +56,11 @@ def get_seq_num(fprime_test_api: IntegrationTestAPI, deframer: str) -> int:
     )
 
 
-def cold_reset(fprime_test_api: IntegrationTestAPI) -> TimeType:
+def warm_reset(fprime_test_api: IntegrationTestAPI) -> TimeType:
     start = TimeType().set_datetime(
         datetime.now(), time_base=TimeType.TimeBase("TB_DONT_CARE")
     )
-    fprime_test_api.send_command(f"{resetManager}.COLD_RESET")
+    fprime_test_api.send_command(f"{resetManager}.WARM_RESET")
     fprime_test_api.assert_event(
         "CdhCore.version.FrameworkVersion", start=start, timeout=15
     )
@@ -81,7 +81,7 @@ def test_01_torn_record_resumes_one_margin_ahead(
         )
         uplink_bytes(fprime_test_api, b"\x00\x01\x02", "//sequence_number_lora.1")
 
-        start = cold_reset(fprime_test_api)
+        start = warm_reset(fprime_test_api)
 
         restored = fprime_test_api.assert_event(
             f"{loraDeframer}.SequenceNumberRestoredAhead", start=start, timeout=15

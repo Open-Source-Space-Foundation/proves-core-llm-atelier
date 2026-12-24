@@ -142,13 +142,14 @@ void setupTopology(const TopologyState& state) {
     configureTopology();
     // The RTC update callback writes telemetry, so arm it only once tlmSend is configured (#548).
     rtcManager.armDiscipline();
-    // Restore the persisted mode now that the ports are wired and the GPIO drivers are open.
-    // This drives the load switches, so it must not run any earlier.
-    modeManager.restorePersistentState();
     // Read parameters from persistent storage
     readParameters();
     // Autocoded parameter loading. Function provided by autocoder.
     loadParameters();
+    // Restore the persisted mode now that the ports are wired, the GPIO drivers are open and the parameters are
+    // loaded. Powering the faces notifies the face sensor managers, which stamp a ready time with getTime(); that
+    // time must use the stored TIMEBASE parameter, so this must not run any earlier.
+    modeManager.restorePersistentState();
     // Autocoded task kick-off (active components). Function provided by autocoder.
     startTasks(state);
 

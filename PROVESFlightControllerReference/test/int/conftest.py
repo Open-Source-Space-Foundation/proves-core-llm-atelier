@@ -6,11 +6,12 @@ Pytest configuration for integration tests.
 
 import csv
 import os
+import random
 import threading
 import time
 
 import pytest
-from common import cmdDispatch, set_radio_recover_fn
+from common import FIB_BACKOFF, cmdDispatch, set_radio_recover_fn
 from fprime_gds.common.testing_fw.api import IntegrationTestAPI
 
 # After TRANSMIT is first enabled the satellite flushes the event backlog that
@@ -18,6 +19,16 @@ from fprime_gds.common.testing_fw.api import IntegrationTestAPI
 # for the burst to subside before clearing histories and starting tests, so that
 # command-ack events are not lost in the initial flood.
 RADIO_STABILIZE_S = 15
+
+# Session setup budget for bringing up the radio link; every attempt is a
+# DIVIDER_PRM_SET, then a TRANSMIT ENABLED that must complete.
+RADIO_LINK_BUDGET_S = 60
+
+# How long setup waits for the divider's answer before sending TRANSMIT. Over
+# the board's 0.7 s transmit of a full frame plus the aggregator's 0.1 s tick.
+DIVIDER_ANSWER_WAIT_S = 3
+
+DIVIDER_SET_EVENT = "ReferenceDeployment.downlinkDelay.DividerSet"
 
 
 # Hardware that a bare flight control board does not have. When
@@ -84,8 +95,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=None,
         help="Which TcSecurityDeframer instance the sequence-number sync test "
         "queries. Defaults to lora when --with-radio is set, uart otherwise. "
-        "The radio CI job's UART-side bootstrap passes --sync-deframer=lora "
-        "because the traffic that follows is validated by the LoRa instance.",
+        "The radio CI job syncs uart before its UART FORMAT and lora after "
+        "the power cycle that follows.",
     )
     parser.addoption(
         "--command-retries",
@@ -187,12 +198,20 @@ def start_gds(
 
     GDS is used to send commands and receive telemetry/events.
     """
+    if request.config.getoption("--with-radio"):
+        _establish_radio_link(fprime_test_api_session)
+        # Allow the boot-time event backlog to drain before any test commands
+        # are issued.  Without this wait the initial burst of queued events can
+        # swamp command-ack events and cause the first test assertions to fail.
+        time.sleep(RADIO_STABILIZE_S)
+        fprime_test_api_session.clear_histories()
+        yield
+        return
+
     gds_working = False
     timeout_time = time.time() + 30
     while time.time() < timeout_time:
         try:
-            if request.config.getoption("--with-radio"):
-                _enable_radio(fprime_test_api_session)
             fprime_test_api_session.send_and_assert_command(
                 command=f"{cmdDispatch}.CMD_NO_OP"
             )
@@ -202,24 +221,60 @@ def start_gds(
             time.sleep(1)
     assert gds_working
 
-    if request.config.getoption("--with-radio"):
-        # Allow the boot-time event backlog to drain before any test commands
-        # are issued.  Without this wait the initial burst of queued events can
-        # swamp command-ack events and cause the first test assertions to fail.
-        time.sleep(RADIO_STABILIZE_S)
-        fprime_test_api_session.clear_histories()
-
     yield
 
 
+def _establish_radio_link(fprime_test_api: IntegrationTestAPI) -> None:
+    """Set the downlink divider and enable TRANSMIT, one command at a time.
+
+    Neither LoRa end does carrier sense, and each one stops receiving while it
+    transmits, so an uplink frame that lands during a downlink frame is lost.
+    Sending DIVIDER, TRANSMIT and NO_OP back to back on the bench lost the
+    NO_OP at session start in every failed run, while the board kept running;
+    a fixed 6 s retry period then lost the same commands for the whole 30 s
+    budget. So: wait for the divider's answer before TRANSMIT, prove the link
+    with TRANSMIT's own completion, and back off with jitter between attempts.
+    """
+    deadline = time.time() + RADIO_LINK_BUDGET_S
+    attempt = 0
+    while True:
+        fprime_test_api.clear_histories()
+        try:
+            # Set the divider first so the first downlinks after the enable are
+            # 2.1 s apart, not 30 s. With TRANSMIT off its answer only comes
+            # down after the enable below, so this wait then times out with
+            # nothing on the air.
+            fprime_test_api.send_command(
+                command="ReferenceDeployment.downlinkDelay.DIVIDER_PRM_SET",
+                args=[20],
+            )
+            divider_set = fprime_test_api.await_event(
+                DIVIDER_SET_EVENT, args=[20], start=0, timeout=DIVIDER_ANSWER_WAIT_S
+            )
+            fprime_test_api.send_and_assert_command(
+                command="ReferenceDeployment.lora.TRANSMIT",
+                args=["ENABLED"],
+                timeout=10,
+            )
+            if divider_set is None:
+                assert (
+                    fprime_test_api.await_event(
+                        DIVIDER_SET_EVENT, args=[20], start=0, timeout=2
+                    )
+                    is not None
+                ), "TRANSMIT completed but the divider was not set"
+            return
+        except Exception:
+            if time.time() >= deadline:
+                raise
+            base = FIB_BACKOFF[min(attempt, len(FIB_BACKOFF) - 1)]
+            time.sleep(base * random.uniform(0.5, 1.5))
+            attempt += 1
+
+
 def _enable_radio(fprime_test_api: IntegrationTestAPI) -> None:
-    # Divider must be set while TRANSMIT is DISABLED — radio parameter changes are latched on enable.
-    # Setting it after enable leaves the default divider (300) active, producing a ~30s downlink gap
-    # that exceeds the test sequence-search timeout.
-    # Fire-and-forget (no per-call retry): start_gds wraps this in its own 30s
-    # retry budget around a follow-up NO_OP liveness check. Wrapping each send
-    # in proves_send_and_assert_command (3x10s) consumes that whole budget on
-    # the first attempt and prevents start_gds from ever retrying.
+    # Fire-and-forget: the caller's own command retries absorb a lost frame.
+    # Session setup uses _establish_radio_link instead.
     fprime_test_api.send_command(
         command="ReferenceDeployment.downlinkDelay.DIVIDER_PRM_SET",
         args=[20],
