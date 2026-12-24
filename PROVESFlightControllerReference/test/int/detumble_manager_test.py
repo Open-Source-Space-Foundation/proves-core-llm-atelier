@@ -2,13 +2,14 @@
 detumble_manager_test.py:
 
 Bench tests that detumble turns its coils off. A torque pulse on the X faces
-draws power that the system INA219 sees, so each test reads the power while the
-pulse runs and again after detumble should have stopped it.
+draws power that the system INA219 sees, so each test polls the power to see
+the pulse start and to see it stop. Power readings come back as command
+events, so the tests do not depend on telemetry downlink timing.
 
 On a stationary bench the angular rate is near zero, so the tests set the
 deadband and BDOT_MAX_THRESHOLD to 0, which makes every cycle a hysteresis
 pulse on the X axis (X+ at +127, X- at -127). Teardown restores the parameter
-defaults, DISABLED, NORMAL mode, the telemetry divider and face power off.
+defaults, DISABLED, NORMAL mode and face power off.
 """
 
 import time
@@ -25,9 +26,6 @@ pytestmark = [pytest.mark.requires_face, pytest.mark.uart_only]
 detumbleManager = "ReferenceDeployment.detumbleManager"
 modeManager = "ReferenceDeployment.modeManager"
 ina219SysManager = "ReferenceDeployment.ina219SysManager"
-telemetryDelay = "ReferenceDeployment.telemetryDelay"
-DETUMBLE_PACKET_ID = 15
-TLM_DIVIDER_DEFAULT = 29
 X_FACE_LOAD_SWITCHES = [
     "ReferenceDeployment.face0LoadSwitch",
     "ReferenceDeployment.face1LoadSwitch",
@@ -44,6 +42,7 @@ DEFAULT_PARAMS = {
 # drv2605_test.py sees more than 0.3 W from one coil at full drive
 COIL_ON_MARGIN_W = 0.3
 COIL_OFF_MARGIN_W = 0.15
+POWER_POLL_S = 0.5
 
 
 def _time_interval(seconds: int, useconds: int) -> str:
@@ -87,48 +86,48 @@ def _get_power(fprime_test_api: IntegrationTestAPI) -> float:
     )
 
 
+def _coil_on(power: float, baseline: float) -> bool:
+    return power > baseline + COIL_ON_MARGIN_W
+
+
+def _coil_off(power: float, baseline: float) -> bool:
+    return power < baseline + COIL_OFF_MARGIN_W
+
+
+def _wait_for_power(
+    fprime_test_api: IntegrationTestAPI, condition, baseline: float, timeout: float
+) -> list[float]:
+    """Poll the power until `condition(power, baseline)` holds; return every reading."""
+    readings = []
+    deadline = time.monotonic() + timeout
+    while True:
+        readings.append(_get_power(fprime_test_api))
+        if condition(readings[-1], baseline):
+            return readings
+        if time.monotonic() >= deadline:
+            raise AssertionError(
+                f"power never met {condition.__name__} within {timeout} s: "
+                f"{readings} W vs baseline {baseline} W"
+            )
+        time.sleep(POWER_POLL_S)
+
+
+def _assert_power_stays_off(
+    fprime_test_api: IntegrationTestAPI, baseline: float, duration: float, when: str
+) -> None:
+    readings = []
+    deadline = time.monotonic() + duration
+    while time.monotonic() < deadline:
+        readings.append(_get_power(fprime_test_api))
+        assert _coil_off(readings[-1], baseline), (
+            f"coil on {when}: {readings} W vs baseline {baseline} W"
+        )
+        time.sleep(POWER_POLL_S)
+
+
 def _faces(fprime_test_api: IntegrationTestAPI, command: str) -> None:
     for load_switch in X_FACE_LOAD_SWITCHES:
         proves_send_and_assert_command(fprime_test_api, f"{load_switch}.{command}")
-
-
-def _wait_for_channel(
-    fprime_test_api: IntegrationTestAPI, channel: str, value: str, timeout: float
-) -> None:
-    """Pull the Detumble packet until `channel` reads `value`.
-
-    DetumbleStarted is throttled until a DetumbleCompleted, so it can stay silent
-    for a whole boot; the Detumble packet cannot. The newest update of the
-    channel in the history is its current value.
-    """
-    deadline = time.monotonic() + timeout
-    seen = None
-    while time.monotonic() < deadline:
-        fprime_test_api.send_command(
-            "CdhCore.tlmSend.SEND_PKT", [DETUMBLE_PACKET_ID, "REALTIME"]
-        )
-        time.sleep(1.0)
-        for update in fprime_test_api.telemetry_history.retrieve():
-            if update.template.get_full_name() == f"{detumbleManager}.{channel}":
-                seen = str(update.get_val())
-        if seen == value:
-            return
-    raise AssertionError(
-        f"detumble {channel} {seen} after {timeout} s, expected {value}"
-    )
-
-
-def _wait_for_state(
-    fprime_test_api: IntegrationTestAPI, state: str, timeout: float, baseline: float
-) -> None:
-    """Wait for `state`; if it never comes, read the power so the log says whether a coil is on."""
-    try:
-        _wait_for_channel(fprime_test_api, "State", state, timeout=timeout)
-    except AssertionError as error:
-        power = _get_power(fprime_test_api)
-        raise AssertionError(
-            f"{error}; power {power} W vs baseline {baseline} W"
-        ) from error
 
 
 def _start_pulse(
@@ -137,28 +136,8 @@ def _start_pulse(
     proves_send_and_assert_command(
         fprime_test_api, f"{detumbleManager}.SET_MODE", ["AUTO"]
     )
-    _wait_for_state(
-        fprime_test_api,
-        "ACTUATING_HYSTERESIS",
-        timeout=cooldown_s + 5,
-        baseline=baseline,
-    )
-
-
-def _assert_coils_on(fprime_test_api: IntegrationTestAPI, baseline: float) -> None:
-    during = _get_power(fprime_test_api)
-    assert during > baseline + COIL_ON_MARGIN_W, (
-        f"coils did not draw power during the pulse: {during} W vs baseline {baseline} W"
-    )
-
-
-def _assert_coils_off(
-    fprime_test_api: IntegrationTestAPI, baseline: float, when: str
-) -> None:
-    after = _get_power(fprime_test_api)
-    assert after < baseline + COIL_OFF_MARGIN_W, (
-        f"coils still on {when}: {after} W vs baseline {baseline} W"
-    )
+    # The first pulse follows a full COOLDOWN
+    _wait_for_power(fprime_test_api, _coil_on, baseline, timeout=cooldown_s + 5)
 
 
 def _exit_safe_mode_if_needed(fprime_test_api: IntegrationTestAPI) -> None:
@@ -179,9 +158,6 @@ def _restore_board(fprime_test_api: IntegrationTestAPI) -> None:
             fprime_test_api, f"{detumbleManager}.SET_MODE", ["DISABLED"]
         ),
         lambda: _set_params(fprime_test_api, **DEFAULT_PARAMS),
-        lambda: proves_send_and_assert_command(
-            fprime_test_api, f"{telemetryDelay}.DIVIDER_PRM_SET", [TLM_DIVIDER_DEFAULT]
-        ),
         lambda: _exit_safe_mode_if_needed(fprime_test_api),
         lambda: _faces(fprime_test_api, "TURN_OFF"),
     ]
@@ -210,10 +186,6 @@ def bench(fprime_test_api: IntegrationTestAPI, start_gds):
         proves_send_and_assert_command(
             fprime_test_api, f"{detumbleManager}.SET_MODE", ["DISABLED"]
         )
-        # The packetizer releases a requested packet on its next run; DIVIDER 0 runs it every second
-        proves_send_and_assert_command(
-            fprime_test_api, f"{telemetryDelay}.DIVIDER_PRM_SET", [0]
-        )
         _faces(fprime_test_api, "TURN_ON")
         time.sleep(1.5)  # the DRV2605 is ready 1 s after its face powers on
         baseline = _get_power(fprime_test_api)
@@ -233,17 +205,14 @@ def test_01_pulse_ends_after_torque_duration(
 ):
     """A pulse stops by itself after TORQUE_DURATION and stays off through COOLDOWN."""
     baseline, stop_failures = bench
-    _force_hysteresis(fprime_test_api, (8, 0), (10, 0))
-    _start_pulse(fprime_test_api, cooldown_s=10, baseline=baseline)
+    _force_hysteresis(fprime_test_api, (8, 0), (20, 0))
+    _start_pulse(fprime_test_api, cooldown_s=20, baseline=baseline)
+    started = time.monotonic()
 
-    _assert_coils_on(fprime_test_api, baseline)
-    # Fails as a timing fault, not a coil fault, if the reading came after the pulse
-    _wait_for_state(
-        fprime_test_api, "ACTUATING_HYSTERESIS", timeout=2, baseline=baseline
-    )
-
-    _wait_for_state(fprime_test_api, "COOLDOWN", baseline=baseline, timeout=10)
-    _assert_coils_off(fprime_test_api, baseline, "after TORQUE_DURATION")
+    # The pulse lasts 8 s; COOLDOWN then keeps the coils off for 20 s
+    _wait_for_power(fprime_test_api, _coil_off, baseline, timeout=12)
+    assert time.monotonic() - started > 5, "the pulse ended well before TORQUE_DURATION"
+    _assert_power_stays_off(fprime_test_api, baseline, 5, "during COOLDOWN")
     _assert_no_stop_failure(stop_failures)
 
 
@@ -254,46 +223,42 @@ def test_02_disable_mid_pulse_turns_coils_off(
     baseline, stop_failures = bench
     _force_hysteresis(fprime_test_api, (30, 0), (1, 0))
     _start_pulse(fprime_test_api, cooldown_s=1, baseline=baseline)
-    _assert_coils_on(fprime_test_api, baseline)
 
     proves_send_and_assert_command(
         fprime_test_api, f"{detumbleManager}.SET_MODE", ["DISABLED"]
     )
-    _wait_for_state(fprime_test_api, "COOLDOWN", baseline=baseline, timeout=5)
-    _assert_coils_off(fprime_test_api, baseline, "after DISABLED")
+    _wait_for_power(fprime_test_api, _coil_off, baseline, timeout=3)
+    _assert_power_stays_off(fprime_test_api, baseline, 3, "after DISABLED")
     _assert_no_stop_failure(stop_failures)
 
 
-def test_03_safe_mode_mid_pulse_stops_coils_cleanly(
+def test_03_safe_mode_mid_pulse_disables_detumble(
     fprime_test_api: IntegrationTestAPI, bench
 ):
     """Safe mode during a pulse disables detumble without a false stop failure.
 
     Safe mode cuts power to every face, which stops the coils whatever detumble
-    does, so the checks that matter are the Mode channel and the stop failures.
+    does. To show detumble itself was disabled, the test shortens the pulse and
+    re-powers the faces after safe mode: a detumble left in AUTO would finish
+    that pulse, cool down for 1 s and start a new one, which the power shows.
     Safe mode also turns off faces 2 to 5 and the payload, and EXIT_SAFE_MODE
     turns none of them back on.
     """
     baseline, stop_failures = bench
     _force_hysteresis(fprime_test_api, (30, 0), (1, 0))
     _start_pulse(fprime_test_api, cooldown_s=1, baseline=baseline)
-    _assert_coils_on(fprime_test_api, baseline)
 
     proves_send_and_assert_command(
         fprime_test_api,
         f"{modeManager}.FORCE_SAFE_MODE",
         events=[f"{modeManager}.EnteringSafeMode"],
     )
-    _wait_for_channel(fprime_test_api, "Mode", "DISABLED", timeout=5)
-    _wait_for_state(fprime_test_api, "COOLDOWN", baseline=baseline, timeout=5)
-
     proves_send_and_assert_command(
         fprime_test_api,
         f"{modeManager}.EXIT_SAFE_MODE",
         events=[f"{modeManager}.ExitingSafeMode"],
     )
+    _set_params(fprime_test_api, TORQUE_DURATION=_time_interval(1, 0))
     _faces(fprime_test_api, "TURN_ON")
-    time.sleep(1.5)
-    _wait_for_channel(fprime_test_api, "Mode", "DISABLED", timeout=5)
-    _assert_coils_off(fprime_test_api, baseline, "after safe mode")
+    _assert_power_stays_off(fprime_test_api, baseline, 10, "after safe mode")
     _assert_no_stop_failure(stop_failures)
