@@ -18,6 +18,9 @@ import pytest
 from common import proves_send_and_assert_command
 from fprime_gds.common.testing_fw.api import IntegrationTestAPI
 
+# Over LoRa the 1 Hz SEND_PKT polling overflows the radio queue and the Detumble packet arrives too late
+pytestmark = pytest.mark.uart_only
+
 detumbleManager = "ReferenceDeployment.detumbleManager"
 startupManager = "ReferenceDeployment.startupManager"
 telemetryDelay = "ReferenceDeployment.telemetryDelay"
