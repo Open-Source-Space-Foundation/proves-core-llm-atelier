@@ -121,7 +121,7 @@ jobs:
 
       - name: Idle with faces on (scratch branch)
         run: |
-          make test-integration TEST=face1_idle_probe_test.py PYTEST_ARGS="-s -rA"
+          make test-integration TEST=face1_idle_probe_test.py PYTEST_ARGS="-s -rA -k getpower"
 
       - name: Format Filesystem
         if: always()

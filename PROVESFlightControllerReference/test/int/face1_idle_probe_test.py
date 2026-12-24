@@ -112,3 +112,63 @@ def test_detumble_auto_with_dead_face(fprime_test_api: IntegrationTestAPI, repea
         if counts[k]
     }
     assert not stalled, f"1 Hz group stalled in detumble AUTO with face 1 on: {counts}"
+
+
+def _count_sub(sub) -> dict:
+    """Count the watched events in a subhistory, which command helpers do not clear."""
+    counts = dict.fromkeys(COUNTED, 0)
+    for event in sub.retrieve():
+        name = event.template.get_full_name()
+        for key in COUNTED:
+            if name.endswith(key):
+                counts[key] += 1
+    return counts
+
+
+def test_getpower_polling_with_dead_face(fprime_test_api: IntegrationTestAPI):
+    """Faces 0 and 1 on, detumble DISABLED: 60 s silent, then 60 s of GetPower at 2 Hz."""
+    proves_send_and_assert_command(
+        fprime_test_api, f"{DETUMBLE}.SET_MODE", ["DISABLED"]
+    )
+    for face in ("face0", "face1"):
+        proves_send_and_assert_command(
+            fprime_test_api, f"ReferenceDeployment.{face}LoadSwitch.TURN_ON"
+        )
+    silent = fprime_test_api.get_event_subhistory()
+    time.sleep(60)
+    silent_counts = _count_sub(silent)
+    fprime_test_api.remove_event_subhistory(silent)
+    print(f"PROBE getpower phase=silent 60 s: {silent_counts}")
+
+    polled = fprime_test_api.get_event_subhistory()
+    sent = unanswered = 0
+    end = time.time() + 60
+    while time.time() < end:
+        tick = time.time()
+        sent += 1
+        try:
+            proves_send_and_assert_command(
+                fprime_test_api,
+                "ReferenceDeployment.ina219SysManager.GetPower",
+                retries=1,
+            )
+        except AssertionError:
+            unanswered += 1
+        time.sleep(max(0.0, 0.5 - (time.time() - tick)))
+    polled_counts = _count_sub(polled)
+    fprime_test_api.remove_event_subhistory(polled)
+    print(
+        f"PROBE getpower phase=polling 60 s sent={sent} unanswered={unanswered}: "
+        f"{polled_counts}"
+    )
+    for face in ("face0", "face1"):
+        try:
+            proves_send_and_assert_command(
+                fprime_test_api, f"ReferenceDeployment.{face}LoadSwitch.TURN_OFF"
+            )
+        except AssertionError:
+            print(f"PROBE {face} TURN_OFF got no reply")
+    bad = ("HLTH_PING_LATE", "WatchdogStop", "UnintendedRebootDetected")
+    assert not any(silent_counts[k] or polled_counts[k] for k in bad), (
+        f"stalled: silent={silent_counts} polling={polled_counts}"
+    )
