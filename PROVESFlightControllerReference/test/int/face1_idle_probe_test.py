@@ -62,3 +62,53 @@ def test_idle_with_faces_on(fprime_test_api: IntegrationTestAPI, faces):
         if counts[k]
     }
     assert not stalled, f"1 Hz group stalled with {faces} on: {counts}"
+
+
+DETUMBLE = "ReferenceDeployment.detumbleManager"
+FORCED_PULSE = [
+    ("TORQUE_DURATION_PRM_SET", ['{"seconds": 8, "useconds": 0}']),
+    ("COOLDOWN_DURATION_PRM_SET", ['{"seconds": 20, "useconds": 0}']),
+    ("DEADBAND_LOWER_THRESHOLD_PRM_SET", [0.0]),
+    ("DEADBAND_UPPER_THRESHOLD_PRM_SET", [0.0]),
+    ("BDOT_MAX_THRESHOLD_PRM_SET", [0.0]),
+]
+DEFAULTS = [
+    ("BDOT_MAX_THRESHOLD_PRM_SET", [720.0]),
+    ("DEADBAND_UPPER_THRESHOLD_PRM_SET", [8.0]),
+    ("DEADBAND_LOWER_THRESHOLD_PRM_SET", [5.0]),
+    ("TORQUE_DURATION_PRM_SET", ['{"seconds": 0, "useconds": 320000}']),
+    ("COOLDOWN_DURATION_PRM_SET", ['{"seconds": 0, "useconds": 20000}']),
+]
+
+
+@pytest.mark.parametrize("repeat", [1, 2, 3])
+def test_detumble_auto_with_dead_face(fprime_test_api: IntegrationTestAPI, repeat):
+    """Face 0 and face 1 on, one SET_MODE AUTO with forced pulses, 90 s of silence."""
+    for face in ("face0", "face1"):
+        proves_send_and_assert_command(
+            fprime_test_api, f"ReferenceDeployment.{face}LoadSwitch.TURN_ON"
+        )
+    for name, args in FORCED_PULSE:
+        proves_send_and_assert_command(fprime_test_api, f"{DETUMBLE}.{name}", args)
+    proves_send_and_assert_command(fprime_test_api, f"{DETUMBLE}.SET_MODE", ["AUTO"])
+    fprime_test_api.clear_histories()
+    time.sleep(WATCH_SECONDS)
+    counts = _count(fprime_test_api)
+    print(f"PROBE auto repeat={repeat} after {WATCH_SECONDS} s: {counts}")
+    cleanup = [(f"{DETUMBLE}.SET_MODE", ["DISABLED"])]
+    cleanup += [(f"{DETUMBLE}.{name}", args) for name, args in DEFAULTS]
+    cleanup += [
+        (f"ReferenceDeployment.{face}LoadSwitch.TURN_OFF", None)
+        for face in ("face0", "face1")
+    ]
+    for command, args in cleanup:
+        try:
+            proves_send_and_assert_command(fprime_test_api, command, args)
+        except AssertionError:
+            print(f"PROBE {command} got no reply")
+    stalled = {
+        k: counts[k]
+        for k in ("HLTH_PING_LATE", "WatchdogStop", "UnintendedRebootDetected")
+        if counts[k]
+    }
+    assert not stalled, f"1 Hz group stalled in detumble AUTO with face 1 on: {counts}"
