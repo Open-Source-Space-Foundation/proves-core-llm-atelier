@@ -118,7 +118,7 @@ module ComCcsdsSband {
         phase Fpp.ToCpp.Phases.startTasks """
         // configure() reads parameters, so it must run after loadParameters();
         // the startTasks phase is the first phase after parameters are loaded.
-        ComCcsdsSband::tcSecurityDeframer.configure();
+        ComCcsdsSband::tcSecurityDeframer.configure("//sequence_number_sband");
         """
     }
 

@@ -132,7 +132,7 @@ module ComCcsdsUart {
         phase Fpp.ToCpp.Phases.startTasks """
         // configure() reads parameters, so it must run after loadParameters();
         // the startTasks phase is the first phase after parameters are loaded.
-        ComCcsdsUart::tcSecurityDeframer.configure();
+        ComCcsdsUart::tcSecurityDeframer.configure("//sequence_number_uart");
         """
     }
 
