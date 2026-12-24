@@ -14,6 +14,10 @@
 
 LOG_MODULE_REGISTER(watchdog_sim, LOG_LEVEL_INF);
 
+#if defined(CONFIG_PROVES_RESET_SCRATCH_SIM)
+void reset_scratch_sim_host_set(uint32_t value);
+#endif
+
 #define WATCHDOG_SIM_POLL_MS 100
 
 struct watchdog_sim_config {
@@ -40,6 +44,9 @@ static void watchdog_sim_poll(struct k_work* work) {
         data->last_toggle_ms = now;
     } else if (now - data->last_toggle_ms >= cfg->timeout_ms) {
         LOG_WRN("no watchdog toggle for %u ms, power-cycling", cfg->timeout_ms);
+#if defined(CONFIG_PROVES_RESET_SCRATCH_SIM)
+        reset_scratch_sim_host_set(0); /* a power cycle clears the RP2350's watchdog scratch registers */
+#endif
         sys_reboot(SYS_REBOOT_COLD);
     }
     k_work_schedule(dwork, K_MSEC(WATCHDOG_SIM_POLL_MS));

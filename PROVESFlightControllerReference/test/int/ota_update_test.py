@@ -99,7 +99,7 @@ def _uplink_and_verify_crc(api: IntegrationTestAPI, local: str, dest: str) -> in
 
 
 def _resync(api: IntegrationTestAPI) -> None:
-    """Resync the auth sequence number. Must be the last command before a COLD_RESET."""
+    """Resync the auth sequence number. Must be the last command before a WARM_RESET."""
     resync_sequence_number(api, DEFRAMER)
 
 
@@ -113,25 +113,25 @@ def _apply_uart_only_repeater(api: IntegrationTestAPI) -> None:
     time.sleep(1)
 
 
-def _cold_reset(api: IntegrationTestAPI) -> TimeType:
-    """Send COLD_RESET (it never completes; the board reboots) and return the send time."""
+def _warm_reset(api: IntegrationTestAPI) -> TimeType:
+    """Send WARM_RESET (it never completes; the board reboots) and return the send time."""
     start = TimeType().set_datetime(
         datetime.now(), time_base=TimeType.TimeBase("TB_DONT_CARE")
     )
-    api.send_command(f"{RESET_MANAGER}.COLD_RESET")
+    api.send_command(f"{RESET_MANAGER}.WARM_RESET")
     return start
 
 
 def _wait_for_boot(api: IntegrationTestAPI, start: TimeType, timeout: float) -> None:
-    """Wait for the boot-time FrameworkVersion event, retrying COLD_RESET once if dropped."""
+    """Wait for the boot-time FrameworkVersion event, retrying WARM_RESET once if dropped."""
     evt = api.await_event(f"{VERSION}.FrameworkVersion", start=start, timeout=timeout)
     if evt is not None:
         return
     _resync(api)
-    start = _cold_reset(api)
+    start = _warm_reset(api)
     evt = api.await_event(f"{VERSION}.FrameworkVersion", start=start, timeout=timeout)
     assert evt is not None, (
-        f"no CdhCore.version.FrameworkVersion after COLD_RESET within "
+        f"no CdhCore.version.FrameworkVersion after WARM_RESET within "
         f"{timeout}s (including one retry)"
     )
 
@@ -159,9 +159,9 @@ def _current_version(api: IntegrationTestAPI) -> str:
 
 
 def _reboot_and_get_version(api: IntegrationTestAPI, swap_expected: bool) -> str:
-    """COLD_RESET and return the booted project version, leaving the link resynced."""
+    """WARM_RESET and return the booted project version, leaving the link resynced."""
     timeout = BOOT_TIMEOUT_SWAP_S if swap_expected else BOOT_TIMEOUT_PLAIN_S
-    start = _cold_reset(api)
+    start = _warm_reset(api)
     version = _project_version_after_boot(api, start, timeout)
     _apply_uart_only_repeater(api)
     _resync(api)
@@ -169,7 +169,7 @@ def _reboot_and_get_version(api: IntegrationTestAPI, swap_expected: bool) -> str
 
 
 def _configure_next_boot(api: IntegrationTestAPI, mode: str) -> None:
-    """Arm the image in slot1 for the next boot and resync, ready for a COLD_RESET."""
+    """Arm the image in slot1 for the next boot and resync, ready for a WARM_RESET."""
     proves_send_and_assert_command(api, f"{UPDATER}.CONFIGURE_NEXT_BOOT", args=[mode])
     api.assert_event(f"{UPDATER}.SetNextBoot", timeout=10)
     _resync(api)

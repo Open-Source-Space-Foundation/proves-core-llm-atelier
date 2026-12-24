@@ -46,9 +46,17 @@ class ResetManager final : public ResetManagerComponentBase {
     // Handler implementations for commands
     // ----------------------------------------------------------------------
 
+    //! Handler implementation for command INJECT_FAULT
+    //!
+    //! Raise a fault on purpose; every kind must reboot the board into SYSTEM_FAULT safe mode
+    void INJECT_FAULT_cmdHandler(FwOpcodeType opCode,               //!< The opcode
+                                 U32 cmdSeq,                        //!< The command sequence number
+                                 const Components::FaultKind& kind  //!< The fault to raise
+                                 ) override;
+
     //! Handler implementation for command COLD_RESET
     //!
-    //! Command to initiate a cold reset
+    //! Command to power-cycle the board through the external watchdog
     void COLD_RESET_cmdHandler(FwOpcodeType opCode,  //!< The opcode
                                U32 cmdSeq            //!< The command sequence number
                                ) override;

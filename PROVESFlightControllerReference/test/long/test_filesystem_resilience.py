@@ -4,7 +4,7 @@
 Interactive filesystem power-loss resilience test for FAT32 on 8MB flash.
 
 Systematically exercises filesystem corruption scenarios by interrupting
-write operations with COLD_RESET and checking post-reboot filesystem health.
+write operations with WARM_RESET and checking post-reboot filesystem health.
 FAT32 has no journaling, so resets during writes can cause:
   1. Filesystem completely unmountable
   2. Duplicate/orphaned files
@@ -93,10 +93,10 @@ def wait_for_reconnect(api: IntegrationTestAPI):
     return False
 
 
-def cold_reset(api: IntegrationTestAPI):
-    """Send COLD_RESET (non-blocking) then wait for reconnect."""
-    print("    Sending COLD_RESET...")
-    api.send_command(f"{RESET_MANAGER}.COLD_RESET")
+def warm_reset(api: IntegrationTestAPI):
+    """Send WARM_RESET (non-blocking) then wait for reconnect."""
+    print("    Sending WARM_RESET...")
+    api.send_command(f"{RESET_MANAGER}.WARM_RESET")
     return wait_for_reconnect(api)
 
 
@@ -248,7 +248,7 @@ def test_health_check(api: IntegrationTestAPI):
 
 
 def test_reset_during_file_create(api: IntegrationTestAPI):
-    """Reset during file creation (AppendFile to new file -> COLD_RESET)."""
+    """Reset during file creation (AppendFile to new file -> WARM_RESET)."""
     print("\n" + "=" * 60)
     print("TEST: Reset During File Create")
     print("=" * 60)
@@ -256,10 +256,10 @@ def test_reset_during_file_create(api: IntegrationTestAPI):
     ensure_clean_state(api)
     target = f"{TEST_DIR}/test_file.txt"
 
-    print("\n  Step 1: Send AppendFile (create new file) + immediate COLD_RESET")
+    print("\n  Step 1: Send AppendFile (create new file) + immediate WARM_RESET")
     api.send_command(f"{FILE_MANAGER}.AppendFile", ["/prmDb.dat", target])
     time.sleep(0.1)
-    if not cold_reset(api):
+    if not warm_reset(api):
         return
 
     print("\n  Step 2: Post-reset checks")
@@ -274,7 +274,7 @@ def test_reset_during_file_create(api: IntegrationTestAPI):
 
 
 def test_reset_during_file_append(api: IntegrationTestAPI):
-    """Reset during file append (append to existing file -> COLD_RESET)."""
+    """Reset during file append (append to existing file -> WARM_RESET)."""
     print("\n" + "=" * 60)
     print("TEST: Reset During File Append")
     print("=" * 60)
@@ -289,10 +289,10 @@ def test_reset_during_file_append(api: IntegrationTestAPI):
     check_file_size(api, target)
     check_file_crc(api, target)
 
-    print("\n  Step 2: Send AppendFile (to existing file) + immediate COLD_RESET")
+    print("\n  Step 2: Send AppendFile (to existing file) + immediate WARM_RESET")
     api.send_command(f"{FILE_MANAGER}.AppendFile", ["/prmDb.dat", target])
     time.sleep(0.1)
-    if not cold_reset(api):
+    if not warm_reset(api):
         return
 
     print("\n  Step 3: Post-reset checks")
@@ -307,7 +307,7 @@ def test_reset_during_file_append(api: IntegrationTestAPI):
 
 
 def test_reset_during_directory_create(api: IntegrationTestAPI):
-    """Reset during directory creation (CreateDirectory -> COLD_RESET)."""
+    """Reset during directory creation (CreateDirectory -> WARM_RESET)."""
     print("\n" + "=" * 60)
     print("TEST: Reset During Directory Create")
     print("=" * 60)
@@ -315,10 +315,10 @@ def test_reset_during_directory_create(api: IntegrationTestAPI):
     ensure_clean_state(api)
     new_dir = f"{TEST_DIR}/new_dir"
 
-    print("\n  Step 1: Send CreateDirectory + immediate COLD_RESET")
+    print("\n  Step 1: Send CreateDirectory + immediate WARM_RESET")
     api.send_command(f"{FILE_MANAGER}.CreateDirectory", [new_dir])
     time.sleep(0.05)
-    if not cold_reset(api):
+    if not warm_reset(api):
         return
 
     print("\n  Step 2: Post-reset checks")
@@ -332,7 +332,7 @@ def test_reset_during_directory_create(api: IntegrationTestAPI):
 
 
 def test_reset_during_file_delete(api: IntegrationTestAPI):
-    """Reset during file deletion (RemoveFile -> COLD_RESET)."""
+    """Reset during file deletion (RemoveFile -> WARM_RESET)."""
     print("\n" + "=" * 60)
     print("TEST: Reset During File Delete")
     print("=" * 60)
@@ -346,10 +346,10 @@ def test_reset_during_file_delete(api: IntegrationTestAPI):
     print("  File created (check GDS GUI for AppendFileSucceeded).")
     check_file_size(api, target)
 
-    print("\n  Step 2: Send RemoveFile + immediate COLD_RESET")
+    print("\n  Step 2: Send RemoveFile + immediate WARM_RESET")
     api.send_command(f"{FILE_MANAGER}.RemoveFile", [target, False])
     time.sleep(0.05)
-    if not cold_reset(api):
+    if not warm_reset(api):
         return
 
     print("\n  Step 3: Post-reset checks")
@@ -372,12 +372,12 @@ def test_rapid_writes_then_reset(api: IntegrationTestAPI):
     target = f"{TEST_DIR}/rapid_write.txt"
     num_writes = 5
 
-    print(f"\n  Step 1: Send {num_writes} rapid AppendFile commands + COLD_RESET")
+    print(f"\n  Step 1: Send {num_writes} rapid AppendFile commands + WARM_RESET")
     for i in range(num_writes):
         api.send_command(f"{FILE_MANAGER}.AppendFile", ["/prmDb.dat", target])
 
     time.sleep(0.1)
-    if not cold_reset(api):
+    if not warm_reset(api):
         return
 
     print("\n  Step 2: Post-reset checks")
@@ -413,12 +413,12 @@ def test_large_file_write_then_reset(api: IntegrationTestAPI):
     check_file_crc(api, target)
 
     remaining = total_appends - reset_after
-    print(f"\n  Step 2: Send {remaining} more AppendFile commands + COLD_RESET")
+    print(f"\n  Step 2: Send {remaining} more AppendFile commands + WARM_RESET")
     for i in range(remaining):
         api.send_command(f"{FILE_MANAGER}.AppendFile", ["/prmDb.dat", target])
 
     time.sleep(0.5)
-    if not cold_reset(api):
+    if not warm_reset(api):
         return
 
     print("\n  Step 3: Post-reset checks")
@@ -453,12 +453,12 @@ def test_varied_timing_resets(api: IntegrationTestAPI):
 
         target = f"{TEST_DIR}/test_file.txt"
 
-        print(f"    Sending AppendFile, waiting {delay}s, then COLD_RESET")
+        print(f"    Sending AppendFile, waiting {delay}s, then WARM_RESET")
         api.send_command(f"{FILE_MANAGER}.AppendFile", ["/prmDb.dat", target])
         if delay > 0:
             time.sleep(delay)
 
-        if not cold_reset(api):
+        if not warm_reset(api):
             results.append((delay, "RECONNECT_FAILED"))
             continue
 
@@ -582,7 +582,7 @@ def main():
     print("=" * 60)
     print()
     print("FAT32 on 8MB flash has no journaling. This script tests")
-    print("what happens when writes are interrupted by COLD_RESET.")
+    print("what happens when writes are interrupted by WARM_RESET.")
     print()
 
     # Repo root is 3 levels up: long/ -> test/ -> PROVESFlightControllerReference/ -> repo root
