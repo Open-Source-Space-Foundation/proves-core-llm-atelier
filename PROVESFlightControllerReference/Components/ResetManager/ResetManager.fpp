@@ -18,12 +18,13 @@ module Components {
         sync command WARM_RESET()
 
         @ Event indicating that a cold reset has been initiated
-        event INITIATE_COLD_RESET() severity activity high id 0 format "Initiating cold reset"
+        event INITIATE_COLD_RESET() severity activity high id 0 format "Initiating cold reset: watchdog power cycle in ~44 s, MCU reset at 60 s if JP6 is open"
 
         @ Event indicating that a warm reset has been initiated
         event INITIATE_WARM_RESET() severity activity high id 1 format "Initiating warm reset"
 
         @ Command to raise a fault on purpose. Every kind must reboot the board into SYSTEM_FAULT safe mode.
+        @ Only builds with CONFIG_PROVES_FAULT_INJECTION (native_sim) raise it; flight builds refuse it.
         sync command INJECT_FAULT(kind: FaultKind)
 
         @ A fault is about to be injected
@@ -34,6 +35,9 @@ module Components {
 
         @ The injected fault returned instead of rebooting the board
         event FaultNotTriggered(kind: FaultKind) severity warning high id 4 format "Fault {} did not reboot the board"
+
+        @ INJECT_FAULT refused: this build has no CONFIG_PROVES_FAULT_INJECTION
+        event FaultInjectionDisabled() severity warning low id 5 format "Fault injection is not built into this image"
 
         @ Port to invoke a cold reset
         sync input port coldReset: Fw.Signal

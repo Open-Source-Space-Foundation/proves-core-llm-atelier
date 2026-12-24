@@ -4,8 +4,9 @@ fault_reboot_test.py:
 Every fault path reboots the board at once, and the next boot lands in SYSTEM_FAULT safe mode.
 ResetManager.INJECT_FAULT raises each fault on purpose.
 
-STACK_OVERFLOW needs the RP2350's hardware stack guard, so it runs on a flight board only:
-native_sim has no stack guard and runs Zephyr threads on host stacks.
+The command works only in images built with CONFIG_PROVES_FAULT_INJECTION (native_sim turns it on);
+on a flight build every case skips. STACK_OVERFLOW needs the RP2350's hardware stack guard, so it
+needs a flight board running such an image: native_sim has no stack guard.
 """
 
 import os
@@ -68,6 +69,10 @@ def test_fault_reboots_into_system_fault_safe_mode(
     )
 
     fprime_test_api.send_command(f"{reset_manager}.INJECT_FAULT", [kind])
+    if fprime_test_api.await_event(
+        f"{reset_manager}.FaultInjectionDisabled", start=start, timeout=2
+    ):
+        pytest.skip("image built without CONFIG_PROVES_FAULT_INJECTION (flight build)")
 
     # A reboot at once, not after the external watchdog's 44 s. On the sim the 20 s timeout is wall time,
     # which a fast sim stretches past 44 flight seconds, so also check that the watchdog never stopped.

@@ -73,6 +73,11 @@ void ResetManager ::WARM_RESET_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
 }
 
 void ResetManager ::INJECT_FAULT_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Components::FaultKind& kind) {
+    if (!IS_ENABLED(CONFIG_PROVES_FAULT_INJECTION)) {
+        this->log_WARNING_LO_FaultInjectionDisabled();
+        this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
+        return;
+    }
     this->log_WARNING_HI_FaultInjected(kind);
     // The deframers persist their counter only on the 1 Hz tick, and the fault reboots before it
     for (FwIndexType port = 0; port < this->getNum_persistReplayCounter_OutputPorts(); port++) {

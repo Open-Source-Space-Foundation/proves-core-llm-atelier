@@ -29,7 +29,7 @@ The ResetManager component can be triggered in two ways:
 
 ### Fault injection
 
-`INJECT_FAULT(kind)` raises a fault on purpose so tests can prove each fault path reboots the board (`test/int/fault_reboot_test.py`). Every kind reboots at once, without `prepareForReboot`, so ModeManager boots into SYSTEM_FAULT safe mode:
+`INJECT_FAULT(kind)` works only in images built with `CONFIG_PROVES_FAULT_INJECTION` (the native_sim board turns it on; flight builds leave it off and answer `FaultInjectionDisabled`). It raises a fault on purpose so tests can prove each fault path reboots the board (`test/int/fault_reboot_test.py`). Every kind reboots at once, without `prepareForReboot`, so ModeManager boots into SYSTEM_FAULT safe mode:
 
 | Kind | Path to the reboot |
 |---|---|

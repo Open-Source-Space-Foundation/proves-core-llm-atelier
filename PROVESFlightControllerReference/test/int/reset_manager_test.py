@@ -4,6 +4,7 @@ reset_manager_test.py:
 Integration tests for the Reset Manager component.
 """
 
+import time
 from datetime import datetime
 
 import pytest
@@ -26,11 +27,20 @@ def test_01_cold_reset(fprime_test_api: IntegrationTestAPI, start_gds):
     )
 
     fprime_test_api.send_command(f"{resetManager}.COLD_RESET")
+    fprime_test_api.assert_event(
+        f"{resetManager}.INITIATE_COLD_RESET", start=start, timeout=5
+    )
     fprime_test_api.assert_event(f"{watchdog}.WatchdogStop", start=start, timeout=5)
 
     # Assert FPrime restarted by checking for FrameworkVersion event
     fprime_test_api.assert_event(
         "CdhCore.version.FrameworkVersion", start=start, timeout=90
+    )
+    # A commanded cold reset is a clean shutdown: no SYSTEM_FAULT safe mode on the next boot.
+    # ModeManager reports an unintended reboot ~3 s into boot, so give it time to appear.
+    time.sleep(5)
+    fprime_test_api.assert_event_count(
+        0, "ReferenceDeployment.modeManager.UnintendedRebootDetected", start=start
     )
 
 
