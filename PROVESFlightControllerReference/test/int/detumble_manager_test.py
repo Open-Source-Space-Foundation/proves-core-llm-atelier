@@ -118,12 +118,30 @@ def _wait_for_channel(
     )
 
 
-def _start_pulse(fprime_test_api: IntegrationTestAPI, cooldown_s: int) -> None:
+def _wait_for_state(
+    fprime_test_api: IntegrationTestAPI, state: str, timeout: float, baseline: float
+) -> None:
+    """Wait for `state`; if it never comes, read the power so the log says whether a coil is on."""
+    try:
+        _wait_for_channel(fprime_test_api, "State", state, timeout=timeout)
+    except AssertionError as error:
+        power = _get_power(fprime_test_api)
+        raise AssertionError(
+            f"{error}; power {power} W vs baseline {baseline} W"
+        ) from error
+
+
+def _start_pulse(
+    fprime_test_api: IntegrationTestAPI, cooldown_s: int, baseline: float
+) -> None:
     proves_send_and_assert_command(
         fprime_test_api, f"{detumbleManager}.SET_MODE", ["AUTO"]
     )
-    _wait_for_channel(
-        fprime_test_api, "State", "ACTUATING_HYSTERESIS", timeout=cooldown_s + 5
+    _wait_for_state(
+        fprime_test_api,
+        "ACTUATING_HYSTERESIS",
+        timeout=cooldown_s + 5,
+        baseline=baseline,
     )
 
 
@@ -216,13 +234,15 @@ def test_01_pulse_ends_after_torque_duration(
     """A pulse stops by itself after TORQUE_DURATION and stays off through COOLDOWN."""
     baseline, stop_failures = bench
     _force_hysteresis(fprime_test_api, (8, 0), (10, 0))
-    _start_pulse(fprime_test_api, cooldown_s=10)
+    _start_pulse(fprime_test_api, cooldown_s=10, baseline=baseline)
 
     _assert_coils_on(fprime_test_api, baseline)
     # Fails as a timing fault, not a coil fault, if the reading came after the pulse
-    _wait_for_channel(fprime_test_api, "State", "ACTUATING_HYSTERESIS", timeout=2)
+    _wait_for_state(
+        fprime_test_api, "ACTUATING_HYSTERESIS", timeout=2, baseline=baseline
+    )
 
-    _wait_for_channel(fprime_test_api, "State", "COOLDOWN", timeout=10)
+    _wait_for_state(fprime_test_api, "COOLDOWN", baseline=baseline, timeout=10)
     _assert_coils_off(fprime_test_api, baseline, "after TORQUE_DURATION")
     _assert_no_stop_failure(stop_failures)
 
@@ -233,13 +253,13 @@ def test_02_disable_mid_pulse_turns_coils_off(
     """SET_MODE DISABLED during a pulse turns the coils off at once."""
     baseline, stop_failures = bench
     _force_hysteresis(fprime_test_api, (30, 0), (1, 0))
-    _start_pulse(fprime_test_api, cooldown_s=1)
+    _start_pulse(fprime_test_api, cooldown_s=1, baseline=baseline)
     _assert_coils_on(fprime_test_api, baseline)
 
     proves_send_and_assert_command(
         fprime_test_api, f"{detumbleManager}.SET_MODE", ["DISABLED"]
     )
-    _wait_for_channel(fprime_test_api, "State", "COOLDOWN", timeout=5)
+    _wait_for_state(fprime_test_api, "COOLDOWN", baseline=baseline, timeout=5)
     _assert_coils_off(fprime_test_api, baseline, "after DISABLED")
     _assert_no_stop_failure(stop_failures)
 
@@ -256,7 +276,7 @@ def test_03_safe_mode_mid_pulse_stops_coils_cleanly(
     """
     baseline, stop_failures = bench
     _force_hysteresis(fprime_test_api, (30, 0), (1, 0))
-    _start_pulse(fprime_test_api, cooldown_s=1)
+    _start_pulse(fprime_test_api, cooldown_s=1, baseline=baseline)
     _assert_coils_on(fprime_test_api, baseline)
 
     proves_send_and_assert_command(
@@ -265,7 +285,7 @@ def test_03_safe_mode_mid_pulse_stops_coils_cleanly(
         events=[f"{modeManager}.EnteringSafeMode"],
     )
     _wait_for_channel(fprime_test_api, "Mode", "DISABLED", timeout=5)
-    _wait_for_channel(fprime_test_api, "State", "COOLDOWN", timeout=5)
+    _wait_for_state(fprime_test_api, "COOLDOWN", baseline=baseline, timeout=5)
 
     proves_send_and_assert_command(
         fprime_test_api,
