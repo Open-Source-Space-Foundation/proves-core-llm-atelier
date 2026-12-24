@@ -25,7 +25,6 @@ DetumbleManagerTester ::DetumbleManagerTester()
     this->initComponents();
     this->connectPorts();
     this->component.loadParameters();
-    this->component.configure();
     this->clearHistory();
 }
 
@@ -230,6 +229,79 @@ void DetumbleManagerTester ::testBDotUsesTickSpacing() {
     // Samples at 70..150 ms are 20 ms apart, though the magnetometer outputs every 10 ms
     ASSERT_TLM_TimeBetweenMagneticFieldReadings_SIZE(1);
     ASSERT_TLM_TimeBetweenMagneticFieldReadings(0, Fw::TimeIntervalValue(0, 20000));
+}
+
+void DetumbleManagerTester ::testOverlongUsecondsCarryIntoSeconds() {
+    // {0, 1500000} is 1.5 s; Fw::TimeInterval asserts on useconds >= 1000000, so the component must carry it
+    this->paramSet_COOLDOWN_DURATION(Fw::TimeIntervalValue(0, 1500000), Fw::ParamValid::VALID);
+    this->paramSend_COOLDOWN_DURATION(0, 0);
+    this->paramSet_TORQUE_DURATION(Fw::TimeIntervalValue(0, 1500000), Fw::ParamValid::VALID);
+    this->paramSend_TORQUE_DURATION(0, 0);
+    this->m_rate_deg_sec = HYSTERESIS_RATE_DEG_SEC;
+    this->sendCmd_SET_MODE(0, 0, DetumbleMode::AUTO);
+
+    this->runAt(0);
+    this->runAt(1500);
+    ASSERT_TLM_State(this->tlmHistory_State->size() - 1, DetumbleState::COOLDOWN);
+    this->runAt(1520);  // cooldown over
+    this->runAt(1540);  // pulse starts
+    ASSERT_from_xPlusStart_SIZE(1);
+    this->runAt(3040);
+    ASSERT_EQ(this->stopCalls(), 0u);
+    this->runAt(3060);
+    ASSERT_from_xPlusStop_SIZE(1);
+    ASSERT_TLM_TorqueDuration_SIZE(1);
+    ASSERT_TLM_TorqueDuration(0, Fw::TimeIntervalValue(1, 520000));
+}
+
+void DetumbleManagerTester ::testDeadbandParamSetAnnouncesOnlyItself() {
+    this->paramSet_DEADBAND_UPPER_THRESHOLD(9.0, Fw::ParamValid::VALID);
+    this->paramSend_DEADBAND_UPPER_THRESHOLD(0, 0);
+    ASSERT_EVENTS_DeadbandUpperThresholdParamSet_SIZE(1);
+    ASSERT_EVENTS_DeadbandLowerThresholdParamSet_SIZE(0);
+    ASSERT_EVENTS_GainParamSet_SIZE(0);
+    ASSERT_EVENTS_SIZE(1);
+
+    this->clearHistory();
+    this->paramSet_DEADBAND_LOWER_THRESHOLD(4.0, Fw::ParamValid::VALID);
+    this->paramSend_DEADBAND_LOWER_THRESHOLD(0, 0);
+    ASSERT_EVENTS_DeadbandLowerThresholdParamSet_SIZE(1);
+    ASSERT_EVENTS_GainParamSet_SIZE(0);
+    ASSERT_EVENTS_SIZE(1);
+}
+
+void DetumbleManagerTester ::testCoilParameterAppliesWithoutReboot() {
+    this->m_rate_deg_sec = BDOT_RATE_DEG_SEC;
+    this->m_field_slope_gauss_sec = 1.0;
+    this->enableAndCoolDown(0);
+    for (U32 ms = 50; ms <= 150; ms += 20) {
+        this->runAt(ms);
+    }
+    ASSERT_from_xPlusStart_SIZE(1);
+    ASSERT_NE(this->fromPortHistory_xPlusStart->at(0).val, 0);
+
+    // 0 V on X+ means no current: the next pulse gives X+ drive level 0 while X- still drives
+    this->paramSet_X_PLUS_VOLTAGE(0.0, Fw::ParamValid::VALID);
+    this->paramSend_X_PLUS_VOLTAGE(0, 0);
+    for (U32 ms = 170; ms <= 1000 && this->fromPortHistory_xPlusStart->size() < 2; ms += 20) {
+        this->runAt(ms);
+    }
+    ASSERT_from_xPlusStart_SIZE(2);
+    ASSERT_from_xPlusStart(1, 0);
+    ASSERT_NE(this->fromPortHistory_xMinusStart->at(1).val, 0);
+}
+
+void DetumbleManagerTester ::testStrategyIsTelemetered() {
+    this->m_rate_deg_sec = HYSTERESIS_RATE_DEG_SEC;
+    this->enableAndCoolDown(0);
+    this->runAt(50);
+    ASSERT_TLM_DetumbleStrategy_SIZE(1);
+    ASSERT_TLM_DetumbleStrategy(0, DetumbleStrategy::HYSTERESIS);
+
+    // Disabling shows IDLE rather than the last strategy
+    this->sendCmd_SET_MODE(0, 1, DetumbleMode::DISABLED);
+    this->runAt(70);
+    ASSERT_TLM_DetumbleStrategy(this->tlmHistory_DetumbleStrategy->size() - 1, DetumbleStrategy::IDLE);
 }
 
 // ----------------------------------------------------------------------

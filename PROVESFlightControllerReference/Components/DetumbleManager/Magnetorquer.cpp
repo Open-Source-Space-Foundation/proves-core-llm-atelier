@@ -15,12 +15,19 @@ constexpr double PI = 3.14159265358979323846;
 namespace Components {
 
 // ----------------------------------------------------------------------
-// Component construction and destruction
+// Construction
 // ----------------------------------------------------------------------
 
-Magnetorquer ::Magnetorquer() {}
+Magnetorquer ::Magnetorquer(double turns, double area, double voltage, double resistance, DirectionSign direction_sign)
+    : m_turns(turns), m_area(area), m_voltage(voltage), m_resistance(resistance), m_direction_sign(direction_sign) {}
 
-Magnetorquer ::~Magnetorquer() {}
+double Magnetorquer ::rectangleArea(double width, double length) {
+    return width * length;
+}
+
+double Magnetorquer ::circleArea(double diameter) {
+    return PI * std::pow(diameter / 2.0, 2.0);
+}
 
 // ----------------------------------------------------------------------
 //  Public helper methods
@@ -45,27 +52,14 @@ std::int8_t Magnetorquer ::magneticMomentToCurrent(double magnetic_moment_compon
 //  Private helper methods
 // ----------------------------------------------------------------------
 
-double Magnetorquer ::getCoilArea() const {
-    // Calculate area based on coil shape
-    if (this->m_shape == CoilShape::CIRCULAR) {
-        return PI * std::pow(this->m_diameter / 2.0, 2.0);
-    }
-
-    // Default to Rectangular
-    return this->m_width * this->m_length;
-}
-
 double Magnetorquer ::computeTargetCurrent(double magnetic_moment_component) const {
-    // Get coil area
-    double area = this->getCoilArea();
-
     // Avoid division by zero
-    if (this->m_turns == 0.0 || area == 0.0) {
+    if (this->m_turns == 0.0 || this->m_area == 0.0) {
         return 0.0;
     }
 
     // Calculate target current
-    return magnetic_moment_component / (this->m_turns * area);
+    return magnetic_moment_component / (this->m_turns * this->m_area);
 }
 
 double Magnetorquer ::getMaxCoilCurrent() const {
