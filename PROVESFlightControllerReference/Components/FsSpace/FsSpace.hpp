@@ -24,6 +24,9 @@ class FsSpace final : public FsSpaceComponentBase {
     //! Destroy FsSpace object
     ~FsSpace();
 
+    //! Report the volume that holds `path`. The string must outlive the component.
+    void configure(const char* path);
+
   private:
     // ----------------------------------------------------------------------
     // Handler implementations for typed input ports
@@ -33,6 +36,8 @@ class FsSpace final : public FsSpaceComponentBase {
     void run_handler(FwIndexType portNum,  //!< The port number
                      U32 context           //!< The call order
                      ) override;
+
+    const char* m_path = nullptr;
 };
 
 }  // namespace Components

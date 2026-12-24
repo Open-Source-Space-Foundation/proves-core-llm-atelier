@@ -128,11 +128,13 @@ telemetry packets ReferenceDeploymentPackets {
     ComCcsdsUart.commsBufferManager.TotalBuffs
     ComCcsdsUart.commsBufferManager.CurrBuffs
     ComCcsdsUart.commsBufferManager.HiBuffs
+    ComCcsdsUart.comQueue.comQueueDepth
     CdhCore.cmdDisp.CommandsDispatched
     CdhCore.cmdDisp.CommandsDropped
     rateGroup50Hz.RgMaxTime
     rateGroup10Hz.RgMaxTime
     rateGroup1Hz.RgMaxTime
+    rateGroupStorage.RgMaxTime
     modeManager.CurrentMode
     modeManager.SafeModeEntryCount
     modeManager.CurrentSafeModeReason
@@ -148,6 +150,7 @@ telemetry packets ReferenceDeploymentPackets {
     rateGroup50Hz.RgCycleSlips
     rateGroup10Hz.RgCycleSlips
     rateGroup1Hz.RgCycleSlips
+    rateGroupStorage.RgCycleSlips
     comDriver.RxOverrunCount
     comDriver.RxBackpressureCount
     comDriver.TxDropCount
@@ -157,6 +160,7 @@ telemetry packets ReferenceDeploymentPackets {
   packet HealthAuxiliary id 4 group 5 {
     ComCcsdsLora.comQueue.buffQueueDepth
 #    ComCcsdsSband.comQueue.buffQueueDepth
+    ComCcsdsUart.comQueue.buffQueueDepth
     payloadBufferManager.HiBuffs
     CdhCore.tlmSend.SectionEnabled
   }
@@ -315,10 +319,6 @@ telemetry packets ReferenceDeploymentPackets {
   FileHandling.fileManager.Errors
   FileHandling.fileUplink.Warnings
   FileHandling.fileDownlink.Warnings
-
-  # Moved to omit as they are not useful in normal ops
-  ComCcsdsUart.comQueue.comQueueDepth
-  ComCcsdsUart.comQueue.buffQueueDepth
 
   ComCcsdsLora.commsBufferManager.EmptyBuffs
 #  ComCcsdsSband.commsBufferManager.EmptyBuffs

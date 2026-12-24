@@ -83,6 +83,12 @@ enum { WARN = 3, FATAL = 5 };
 namespace ReferenceDeployment_rateGroup1Hz {
 enum { WARN = 3, FATAL = 5 };
 }
+// Runs blocking file-system work, including the uplink sequence-number writes. A FATAL stops the watchdog stroke and
+// the external watchdog resets the board about 44 s later, so a stall resets within FATAL + 45 s. That caps how far
+// the saved counter can lag accepted frames (TcSecurityDeframer SDD, crash window).
+namespace ReferenceDeployment_rateGroupStorage {
+enum { WARN = 20, FATAL = 40 };
+}
 namespace ReferenceDeployment_rateGroup1_6Hz {
 enum { WARN = 3, FATAL = 5 };
 }
