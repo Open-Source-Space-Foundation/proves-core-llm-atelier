@@ -33,17 +33,23 @@ void LoadSwitch ::turnOff_handler(FwIndexType portNum) {
 // ----------------------------------------------------------------------
 
 void LoadSwitch ::TURN_ON_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
-    this->setLoadSwitchState(Fw::On::ON);
-    this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::OK);
+    const Fw::Success result = this->setLoadSwitchState(Fw::On::ON);
+    this->cmdResponse_out(opCode, cmdSeq,
+                          result == Fw::Success::SUCCESS ? Fw::CmdResponse::OK : Fw::CmdResponse::EXECUTION_ERROR);
 }
 
 void LoadSwitch ::TURN_OFF_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
-    this->setLoadSwitchState(Fw::On::OFF);
-    this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::OK);
+    const Fw::Success result = this->setLoadSwitchState(Fw::On::OFF);
+    this->cmdResponse_out(opCode, cmdSeq,
+                          result == Fw::Success::SUCCESS ? Fw::CmdResponse::OK : Fw::CmdResponse::EXECUTION_ERROR);
 }
 
 void LoadSwitch ::GET_IS_ON_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
-    Fw::On state = this->getLoadSwitchState();
+    Fw::On state = Fw::On::OFF;
+    if (this->getLoadSwitchState(state) != Fw::Success::SUCCESS) {
+        this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
+        return;
+    }
     this->log_ACTIVITY_LO_IsOn(state);
     this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::OK);
 }
@@ -52,37 +58,56 @@ void LoadSwitch ::GET_IS_ON_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
 // Private helper methods
 // ----------------------------------------------------------------------
 
-void LoadSwitch ::setLoadSwitchState(Fw::On state) {
-    // Check if the state is changing
-    if (this->getLoadSwitchState() == state) {
-        return;
-    }
+Fw::Success LoadSwitch ::setLoadSwitchState(Fw::On state) {
+    // The pin is always driven: a read that fails, or that a driver misreports, must never skip a TURN_OFF.
+    // Subscribers, the event and telemetry only hear about a change the read does not rule out.
+    Fw::On current = Fw::On::OFF;
+    const bool changing = this->getLoadSwitchState(current) != Fw::Success::SUCCESS || current != state;
 
     // Set the GPIO high before notification on ON
-    if (state == Fw::On::ON) {
-        this->gpioSet_out(0, Fw::Logic::HIGH);
+    if (state == Fw::On::ON && !this->driveGpio(Fw::Logic::HIGH)) {
+        return Fw::Success::FAILURE;
     }
 
-    // Inform downstream components of the state change
-    for (FwIndexType i = 0; i < this->getNum_loadSwitchStateChanged_OutputPorts(); i++) {
-        if (!this->isConnected_loadSwitchStateChanged_OutputPort(i)) {
-            continue;
+    if (changing) {
+        for (FwIndexType i = 0; i < this->getNum_loadSwitchStateChanged_OutputPorts(); i++) {
+            if (!this->isConnected_loadSwitchStateChanged_OutputPort(i)) {
+                continue;
+            }
+            this->loadSwitchStateChanged_out(i, state);
         }
-        this->loadSwitchStateChanged_out(i, state);
     }
 
     // Set the GPIO low after notification on OFF
-    if (state == Fw::On::OFF) {
-        this->gpioSet_out(0, Fw::Logic::LOW);
+    if (state == Fw::On::OFF && !this->driveGpio(Fw::Logic::LOW)) {
+        return Fw::Success::FAILURE;
     }
-    this->log_ACTIVITY_HI_StatusChanged(state);
-    this->tlmWrite_IsOn(state);
+
+    if (changing) {
+        this->log_ACTIVITY_HI_StatusChanged(state);
+        this->tlmWrite_IsOn(state);
+    }
+    return Fw::Success::SUCCESS;
 }
 
-Fw::On LoadSwitch ::getLoadSwitchState() {
-    Fw::Logic state;
-    this->gpioGet_out(0, state);
-    return state ? Fw::On::ON : Fw::On::OFF;
+bool LoadSwitch ::driveGpio(Fw::Logic level) {
+    const Drv::GpioStatus status = this->gpioSet_out(0, level);
+    if (status != Drv::GpioStatus::OP_OK) {
+        this->log_WARNING_HI_StateWriteFailed(level == Fw::Logic::HIGH ? Fw::On::ON : Fw::On::OFF, status);
+        return false;
+    }
+    return true;
+}
+
+Fw::Success LoadSwitch ::getLoadSwitchState(Fw::On& state) {
+    Fw::Logic level = Fw::Logic::LOW;
+    const Drv::GpioStatus status = this->gpioGet_out(0, level);
+    if (status != Drv::GpioStatus::OP_OK) {
+        this->log_WARNING_HI_StateReadFailed(status);
+        return Fw::Success::FAILURE;
+    }
+    state = (level == Fw::Logic::HIGH) ? Fw::On::ON : Fw::On::OFF;
+    return Fw::Success::SUCCESS;
 }
 
 }  // namespace Components
