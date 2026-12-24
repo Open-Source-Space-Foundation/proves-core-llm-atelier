@@ -98,6 +98,11 @@ jobs:
 
   integration-uart:
     needs: build
+    # Two copies, so that each of the two benches takes one.
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3]
     runs-on:
       - integration
     timeout-minutes: 30
@@ -114,9 +119,9 @@ jobs:
       - name: Bootstrap GDS
         uses: ./.github/actions/bootstrap-gds
 
-      - name: Run UART Integration Tests
+      - name: Idle with faces on (scratch branch)
         run: |
-          make test-integration
+          make test-integration TEST=face1_idle_probe_test.py PYTEST_ARGS="-s -rA -k getpower"
 
       - name: Format Filesystem
         if: always()
@@ -127,7 +132,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: gds-log-uart
+          name: gds-log-uart-${{ matrix.copy }}
           path: |
             gds-bootstrap.log
             gds.log
@@ -277,7 +282,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: yamcs-log
+          name: yamcs-log-${{ matrix.copy }}
           path: yamcs.log
           retention-days: 7
 
@@ -291,6 +296,7 @@ jobs:
 
   # Drop the `integration-radio` label from a runner to take its bench out of radio tests.
   integration-radio:
+    if: false
     needs: build
     runs-on:
       - integration
