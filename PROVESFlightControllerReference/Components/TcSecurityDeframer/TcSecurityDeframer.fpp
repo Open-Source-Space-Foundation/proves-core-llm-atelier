@@ -1,4 +1,6 @@
 module Components {
+    constant DEFAULT_SEQ_NUM_WINDOW = 50000 # Also used when SEQ_NUM_WINDOW holds an out-of-range value
+
     @ FPP shadow-enum representing Components::PacketAuthenticator::AuthenticationStatus
     enum PacketAuthenticatorStatus {
         Authenticated,  @< Packet is authenticated
@@ -32,7 +34,7 @@ module Components {
         ### Telemetry ###
 
         @ Telemetry for the current sequence number, updated on each successfully authenticated packet.
-        @ The value is persisted to SEQ_NUM_FILE_PATH on the run tick, not per packet.
+        @ The value is persisted to its slot files on the run tick, not per packet.
         telemetry CurrentSequenceNumber : U32
 
         ### Events ###
@@ -61,13 +63,17 @@ module Components {
         @ SpiInvalid indicates that a received packet had an invalid SPI value
         event SpiInvalid(packet_spi: U32) severity warning high id 4 format "SPI invalid: Received={}" throttle 2
 
+        @ SequenceNumberWindowInvalid indicates that SEQ_NUM_WINDOW is outside 1..2^31-1 and the default is used instead
+        event SequenceNumberWindowInvalid(window: U32, used: U32) severity warning high id 15 format "SEQ_NUM_WINDOW {} is out of range 1..2147483647, using {}" throttle 2
+
+        @ SequenceNumberRestoredAhead indicates that a stored sequence number was unreadable at boot, so the counter resumed ahead of every frame it may have accepted; ground must resynchronize (make sync-sequence-number)
+        event SequenceNumberRestoredAhead(seq_num: U32) severity warning high id 16 format "Stored sequence number unreadable, resumed ahead at {}; resynchronize ground"
+
         ### Parameters ###
 
         @ Parameter for the sequence numbers window size, used to prevent replay attacks. The window allows no reuse of previous sequence numbers but allows for new sequence numbers to be accepted within the window size
-        param SEQ_NUM_WINDOW : U32 default 50000
-
-        @ Parameter for the file path where the current sequence number is stored
-        param SEQ_NUM_FILE_PATH : string default "//sequence_number.txt"
+        @ Valid range 1..2^31-1; an out-of-range value is ignored in favor of the default. A PRM_SET takes effect at once.
+        param SEQ_NUM_WINDOW : U32 default DEFAULT_SEQ_NUM_WINDOW
 
         ### Ports ###
 
@@ -83,13 +89,13 @@ module Components {
         @ Port receiving back ownership of buffers sent on dataOut
         sync input port dataReturnIn: Svc.ComDataWithContext
 
-        @ Rate-group tick (1 Hz in the reference deployment) that persists the in-memory sequence number to SEQ_NUM_FILE_PATH
+        @ Rate-group tick (1 Hz in the reference deployment) that persists the in-memory sequence number to its slot files
         @ when it has changed since the last successful write. Sync rather than guarded so the
         @ filesystem write never blocks frame processing on dataIn.
         sync input port run: Svc.Sched
 
         @ Signalled by ResetManager/Watchdog before an intentional reboot. Flushes the in-memory sequence
-        @ number to SEQ_NUM_FILE_PATH so the frame that commanded the reboot is not replayable after it.
+        @ number to its slot files so the frame that commanded the reboot is not replayable after it.
         sync input port prepareForReboot: Fw.Signal
 
         ###############################################################################

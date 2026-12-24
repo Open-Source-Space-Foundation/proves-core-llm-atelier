@@ -105,6 +105,9 @@ class ImuManager final : public ImuManagerComponentBase {
     // ----------------------------------------------------------------------
     //  Private helper methods
     // ----------------------------------------------------------------------
+    //! Fetch a sample of a three-axis channel and read its axes. Returns 0, or the Zephyr error of the fetch or read.
+    int readXyz(const struct device* dev, enum sensor_channel channel, struct sensor_value (&xyz)[3]);
+
     //! Configure imu sensors
     void configureSensors(struct sensor_value& magn, struct sensor_value& accel, struct sensor_value& gyro);
 

@@ -53,7 +53,8 @@ class Ina219Manager final : public Ina219ManagerComponentBase {
     //! Handler implementation for voltageGet
     //!
     //! Port to read the voltage in volts
-    F64 voltageGet_handler(FwIndexType portNum  //!< The port number
+    F64 voltageGet_handler(FwIndexType portNum,  //!< The port number
+                           Fw::Success& valid    //!< FAILURE when the device could not be read
                            ) override;
 
     // ----------------------------------------------------------------------
@@ -75,11 +76,14 @@ class Ina219Manager final : public Ina219ManagerComponentBase {
                              U32 cmdSeq            //!< The command sequence number
                              ) override;
 
+    //! Fetch and read one channel. Returns false (and logs) when the device is not ready or the driver fails
+    bool readChannel(enum sensor_channel chan, F64& value);
+
     // ----------------------------------------------------------------------
     // Member variables
     // ----------------------------------------------------------------------
 
-    //! Zephyr device stores the initialized LIS2MDL sensor
+    //! Zephyr device for the INA219 sensor
     const struct device* m_dev;
 };
 

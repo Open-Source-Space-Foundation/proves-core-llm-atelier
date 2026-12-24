@@ -140,6 +140,7 @@ telemetry packets ReferenceDeploymentPackets {
 
   packet HealthWarnings id 3 group 5 {
     CdhCore.$health.PingLateWarnings
+    modeManager.VoltageReadFailures
     ComCcsdsLora.commsBufferManager.NoBuffs
     #ComCcsdsSband.commsBufferManager.NoBuffs
     ComCcsdsUart.commsBufferManager.NoBuffs
