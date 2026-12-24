@@ -26,6 +26,8 @@ STALL_EVENTS = [
     "CdhCore.health.HLTH_PING_WARN",
     "CdhCore.health.HLTH_PING_LATE",
     "ReferenceDeployment.watchdog.WatchdogStop",
+    # A stall the last poll never frees ends in a watchdog reset with no WatchdogStop event
+    "ReferenceDeployment.modeManager.UnintendedRebootDetected",
 ]
 POLL_PERIOD_S = 0.5
 POLL_DURATION_S = 60
@@ -34,7 +36,7 @@ POLL_DURATION_S = 60
 def test_01_power_polling_keeps_1hz_group_on_time(
     fprime_test_api: IntegrationTestAPI, start_gds
 ):
-    """Poll GetPower at 2 Hz for 60 s with faces 0 and 1 on: no 1 Hz slip, late ping or watchdog stop."""
+    """Poll GetPower at 2 Hz for 60 s with faces 0 and 1 on: no 1 Hz slip, late ping, watchdog stop or reboot."""
     stalls = [
         fprime_test_api.get_event_subhistory(fprime_test_api.get_event_pred(name))
         for name in STALL_EVENTS
