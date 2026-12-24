@@ -16,7 +16,6 @@ module Update {
         PREPARATION_ERROR, @< An error occurred during the preparation step
         IMAGE_FILE_READ_ERROR, @< An error occurred reading the image file
         IMAGE_CRC_MISMATCH, @< The image file failed CRC validation
-        NEXT_BOOT_ERROR, @< An error occurred setting the next boot image
-        FLASH_WRITE_ERROR @< An error occurred opening or writing the update flash area
+        NEXT_BOOT_ERROR @< An error occurred setting the next boot image
     }
 }
