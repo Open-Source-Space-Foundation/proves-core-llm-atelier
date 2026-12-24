@@ -1,9 +1,10 @@
 name: bench
 
 # TEMPORARY DIAGNOSTIC VERSION, on the B20 diagnostic branch only. Never merge.
-# The firmware on this branch stops at the first fault instead of rebooting.
-# This workflow builds it, flashes the UART bench, lets it boot, then halts the
-# core over SWD and prints the fault state to the job log. No integration tests.
+# The firmware on this branch stops at the first fault instead of rebooting and
+# fills every stack with 0xaa. This workflow builds it, flashes the UART bench,
+# runs the UART integration tests to exercise the threads, then halts the core
+# over SWD and prints any fault state and every thread stack's high-water mark.
 # It runs only when dispatched from the Actions tab on this branch.
 on:
   workflow_dispatch:
@@ -61,7 +62,7 @@ jobs:
       - name: Collect diagnostic symbols
         run: |
           NM=$(sed -n 's/^CMAKE_NM:FILEPATH=//p' build-fprime-automatic-zephyr/CMakeCache.txt)
-          "$NM" -n -C build-artifacts/zephyr.elf > diag-zephyr.nm
+          "$NM" -n -S -C build-artifacts/zephyr.elf > diag-zephyr.nm
           grep -E " (_kernel|g_diagFatalReason|g_diagFatalEsf)$" diag-zephyr.nm
 
       - name: Upload diagnostic ELF
@@ -81,7 +82,7 @@ jobs:
     needs: build
     runs-on:
       - integration
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -97,17 +98,40 @@ jobs:
           name: b20-diag-elf
           path: diag
 
-      - name: Read the fault state over SWD
-        timeout-minutes: 5
+      - name: Bootstrap GDS
+        uses: ./.github/actions/bootstrap-gds
+
+      - name: Run UART Integration Tests (load for the stack measurement)
+        continue-on-error: true
+        timeout-minutes: 20
         run: |
-          ./tools/ci/diag/b20-fault-readout.sh diag/diag-zephyr.nm
+          make test-integration
+
+      - name: Stop GDS
+        if: always()
+        run: |
+          [ -f server.pid ] && kill $(cat server.pid) || true
+          ./tools/ci/kill-ci-processes.sh
+          fuser -k /dev/ttyBOARD 2>/dev/null || true
+
+      - name: Read the fault state and stack high-water marks over SWD
+        if: always()
+        timeout-minutes: 5
+        env:
+          ATTEMPTS: "1"
+        run: |
+          ./tools/ci/diag/b20-fault-readout.sh diag/diag-zephyr.nm 2
 
       - name: Upload readout log
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: b20-diag-readout
-          path: diag-readout.log
+          path: |
+            diag-readout.log
+            gds.log
+            logs
+            !logs/**/*.xlsx
           if-no-files-found: ignore
           retention-days: 14
 

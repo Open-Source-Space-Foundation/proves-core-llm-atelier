@@ -57,6 +57,10 @@ module Components {
         @ Port to stop feeding the external watchdog, which then power-cycles the board
         output port stopWatchdog: Fw.Signal
 
+        @ Port to clear FatalHandler's fault reboot count before a commanded reset, so the ground can re-arm fast
+        @ fault reboots without a power cycle
+        output port clearQuickFaults: Fw.Signal
+
         ###############################################################################
         # Standard AC Ports: Required for Channels, Events, Commands, and Parameters  #
         ###############################################################################

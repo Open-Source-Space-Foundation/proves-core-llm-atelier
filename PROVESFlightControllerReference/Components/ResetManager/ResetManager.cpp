@@ -141,6 +141,10 @@ void ResetManager ::handleWarmReset() {
 }
 
 void ResetManager ::notifyPrepareForReboot() {
+    // A commanded reset is deliberate, not a fault: start the fault reboot count over
+    if (this->isConnected_clearQuickFaults_OutputPort(0)) {
+        this->clearQuickFaults_out(0);
+    }
     // Let connected components persist state (ModeManager clean-shutdown flag, TcSecurityDeframer
     // sequence number) before the reboot takes effect
     for (FwIndexType port = 0; port < this->getNum_prepareForReboot_OutputPorts(); port++) {

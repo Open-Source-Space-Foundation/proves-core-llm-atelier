@@ -38,6 +38,17 @@ The ResetManager component can be triggered in two ways:
 | `KERNEL_PANIC` | `k_panic` -> `k_sys_fatal_error_handler` |
 | `STACK_OVERFLOW` | PSPLIM stack guard fault -> `k_sys_fatal_error_handler`. Flight board only: native_sim has no stack guard, so the command fails with `FaultNotTriggered`. |
 
+### Fault reboot loop limit (FatalHandler)
+
+A fault that comes back at every boot would otherwise reboot the board every few seconds and keep the ground out. FatalHandler counts fault reboots in RP2350 watchdog scratch register 0, which survives a warm reboot and is cleared by a power cycle (on native_sim, an environment variable that survives `sys_reboot` and that `watchdog_sim` clears on its power cycle). The count clears after 10 minutes up with no suppressed FATAL, and on a commanded `WARM_RESET` or `COLD_RESET` (ResetManager's `clearQuickFaults` port).
+
+| Count before the fault | FATAL event | Kernel fault, stack guard, failed FW_ASSERT on the flight board |
+|---|---|---|
+| 0 to 2 | count + 1, reboot at once | count + 1, reboot at once |
+| 3 or more | emits `FatalRebootSuppressed` and stays up, in the SYSTEM_FAULT safe mode the earlier reboots entered, so the ground can get in; reboots (count + 1) after `CONFIG_PROVES_SUPPRESSED_FATAL_REBOOT_S` (900 s; 60 s on native_sim) in case the fault left a thread hung | count + 1, reboot after 30 s with interrupts off (below the external watchdog's 44 s, whose power cycle would clear the count) |
+
+With JP6 bridged, the external watchdog power-cycles a board that stops stroking it, which also clears the count. On native_sim, where `FW_ASSERTIONS_ALWAYS_ABORT` is 0, a suppressed failed FW_ASSERT carries on past the assert; on the flight board it still aborts and takes the kernel fault path.
+
 ## Class Diagram
 
 ```mermaid

@@ -3,14 +3,18 @@
 # Halts the board over SWD after boot and prints where the first fault stopped it:
 # g_diagFatalReason, the exception frame, the current thread and its stack, the
 # core registers and the fault status registers, with code addresses symbolized.
-# Usage: b20-fault-readout.sh <nm -n output of the same build's zephyr.elf>
+# Then reads every thread stack (the build fills them with 0xaa, CONFIG_INIT_STACKS)
+# and prints each one's high-water mark, and the fault reboot count word.
+# Usage: b20-fault-readout.sh <nm -n -S -C output of the same build's zephyr.elf> [first-wait-s]
 set -uo pipefail
 
-NM_FILE=${1:?usage: $0 <nm file>}
+NM_FILE=${1:?usage: $0 <nm file> [first-wait-s]}
+FIRST_WAIT_S=${2:-15}
+ATTEMPTS=${ATTEMPTS:-3}  # readouts while no fault is recorded; 1 reads once and resumes the board
 LOG=diag-readout.log
 : >"$LOG"
 
-sym() { awk -v s="$1" '$3 == s { print "0x" $1; exit }' "$NM_FILE"; }
+sym() { awk -v s="$1" '$NF == s { print "0x" $1; exit }' "$NM_FILE"; }
 KERNEL=$(sym _kernel)
 REASON=$(sym g_diagFatalReason)
 ESF=$(sym g_diagFatalEsf)
@@ -18,6 +22,21 @@ for v in KERNEL REASON ESF; do
     [ -n "${!v}" ] || { echo "DIAG ERROR: symbol for $v not found in $NM_FILE"; exit 1; }
 done
 echo "DIAG symbols: _kernel=$KERNEL g_diagFatalReason=$REASON g_diagFatalEsf=$ESF"
+# Stack regions as a Tcl list of {name addr bytes}; the pooled F' thread stacks are split into their slots
+STACKS=$(python3 -I -c '
+import sys
+pool_n, out = int(sys.argv[2]), []
+for line in open(sys.argv[1]):
+    f = line.split(None, 3)
+    if len(f) == 4 and f[2] in "bBdD" and "stack" in f[3] and int(f[1], 16) >= 256:
+        addr, size, name = int(f[0], 16), int(f[1], 16), f[3].strip()
+        if name == "dynamic_stack":
+            slot = size // pool_n
+            out += ["{dynamic_stack[%d] 0x%x %d}" % (i, addr + i * slot, slot) for i in range(pool_n)]
+        else:
+            out.append("{%s 0x%x %d}" % (name, addr, size))
+print(" ".join(out))
+' "$NM_FILE" "${DYNAMIC_THREAD_POOL_SIZE:-25}")
 
 OPENOCD=(timeout -k 5 40 "$HOME/openocd/src/openocd" -s "$HOME/openocd/tcl" -f interface/cmsis-dap.cfg)
 [ -n "${OPENOCD_ADAPTER_SERIAL:-}" ] && OPENOCD+=(-c "adapter serial $OPENOCD_ADAPTER_SERIAL")
@@ -64,6 +83,16 @@ if {![catch {set p [reg psp]}]} {
     echo "DIAG psp words follow (look for return addresses)"
     dump "stack at psp" $psp 64
 }
+echo "DIAG fault reboot count word (watchdog scratch0) = [rd 0x400D800C]"
+foreach region $STACKS {
+    lassign $region name addr bytes
+    set words [expr {$bytes / 4}]
+    if {[catch {set vals [read_memory $addr 32 $words]}]} { echo "DIAG stack $name read failed"; continue }
+    set unused 0
+    foreach v $vals { if {$v != 0xaaaaaaaa} { break }; incr unused }
+    set used [expr {$bytes - 4 * $unused}]
+    echo "DIAG stack $name size $bytes used $used free [expr {4 * $unused}]"
+}
 if {$reason == 0xffffffff} {
     echo "DIAG no fault recorded yet, resuming"
     catch {resume}
@@ -71,10 +100,10 @@ if {$reason == 0xffffffff} {
 shutdown
 EOF
 
-for wait_s in 15 30 45; do
+for wait_s in $(echo "$FIRST_WAIT_S" 30 45 | cut -d' ' -f1-"$ATTEMPTS"); do
     echo "DIAG waiting ${wait_s} s before readout"
     sleep "$wait_s"
-    "${OPENOCD[@]}" -c "set KERNEL $KERNEL; set REASON $REASON; set ESF $ESF" -f "$TCL" 2>&1 | tee -a "$LOG"
+    "${OPENOCD[@]}" -c "set KERNEL $KERNEL; set REASON $REASON; set ESF $ESF; set STACKS {$STACKS}" -f "$TCL" 2>&1 | tee -a "$LOG"
     grep -q "DIAG g_diagFatalReason = 0x" "$LOG" || { echo "DIAG openocd readout failed"; continue; }
     grep -q "DIAG g_diagFatalReason = 0xffffffff" <(tail -n 200 "$LOG" | grep "g_diagFatalReason") || break
 done
@@ -91,14 +120,18 @@ case "$last_reason" in
     0x00000004) echo "K_ERR_KERNEL_PANIC (k_panic, or a failed FW_ASSERT via abort)" ;;
     *) echo "reason $last_reason" ;;
 esac
+echo "=== DIAG stack high-water (used of size, sorted by free bytes) ==="
+grep "^DIAG stack .* free" "$LOG" | awk '!seen[$3]++' | sort -t' ' -k9 -n | awk '{ printf "%-22s %6d used of %6d, %6d free\n", $3, $7, $5, $9 }'
 echo "=== DIAG code addresses seen, symbolized ==="
 grep "^DIAG" "$LOG" | grep -oE "0x1[0-9a-f]{7}" | sort -u | python3 -I -c '
 import bisect, sys
 syms = []
 for line in open(sys.argv[1]):
-    f = line.split(None, 2)
-    if len(f) == 3 and f[1] in "TtWw":
-        syms.append((int(f[0], 16), f[2].strip()))
+    f = line.split(None, 3)
+    if len(f) == 4 and f[2] in "TtWw":
+        syms.append((int(f[0], 16), f[3].strip()))
+    elif len(f) >= 3 and f[1] in "TtWw":
+        syms.append((int(f[0], 16), line.split(None, 2)[2].strip()))
 syms.sort()
 keys = [a for a, _ in syms]
 for tok in sys.stdin.read().split():
