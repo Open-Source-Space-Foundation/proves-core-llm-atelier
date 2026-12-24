@@ -2,21 +2,36 @@ name: bench
 
 # The tests that need a bench board: UART and YAMCS on one, the LoRa radio link
 # on another. They take 7 to 9 minutes and each board runs one job at a time, so
-# they do not run on every PR push; the simulator in ci.yaml covers those. They run:
+# they do not run on every PR push; the simulator in ci.yaml covers those.
+#
+# The bench is the gate between a batch branch and main. Fixes land on a
+# `batch/<name>` branch one squashed commit each, checked by ci.yaml alone, and
+# the batch then goes to main in one PR. The bench runs:
+#   - on a PR from a `batch/**` branch of this repository into main, once it
+#     is marked ready for review and on every push after that, so the whole
+#     batch is proven on hardware before it merges. Keep the PR a draft while
+#     fixes are still landing on the batch;
+#   - on any PR when a maintainer adds the `test-bench` label (only users with
+#     triage access or more can label), to try a risky fix on hardware before
+#     it joins a batch. The run is pinned to the commit that was labeled, and
+#     ota-unlabel.yaml removes the label when the PR head moves. To test new
+#     commits, add the label again;
 #   - on every push to main, to catch what only hardware shows after a merge;
-#   - on a PR when a maintainer adds the `test-bench` label (only users with
-#     triage access or more can label). The run is pinned to the commit that
-#     was labeled, and ota-unlabel.yaml removes the label when the PR head
-#     moves. To test new commits, add the label again;
 #   - on demand from the Actions tab (workflow_dispatch).
 # Label a PR that touches drivers, radio settings, board files or anything else
-# the simulator fakes.
+# the simulator fakes. When a batch fails here, the batch branch has one commit
+# per fix: run this workflow from the Actions tab on a scratch branch at a
+# commit partway through the batch to find the fix that broke it.
 on:
   push:
     branches:
       - main
   pull_request:
     types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
       - labeled
   workflow_dispatch:
 
@@ -26,19 +41,34 @@ permissions:
   contents: read
 
 # A new run for the same PR or branch cancels that ref's still-running jobs.
+# An unrelated label starts a run that skips every job; it gets a group of its
+# own so that it cannot cancel a bench run in progress.
 concurrency:
-  group: bench-${{ github.ref }}
+  group: >-
+    bench-${{ github.ref }}-${{
+      github.event.action == 'labeled' && github.event.label.name != 'test-bench'
+      && github.run_id || 'bench' }}
   cancel-in-progress: true
 
 jobs:
   build:
-    if: github.event_name != 'pull_request' || github.event.label.name == 'test-bench'
+    # Off a PR: always. On a PR: the `test-bench` label, or a PR out of draft
+    # that takes a batch branch of this repository into main. The other bench
+    # jobs need this one, so they skip with it.
+    if: >-
+      github.event_name != 'pull_request'
+      || (github.event.action == 'labeled' && github.event.label.name == 'test-bench')
+      || (github.event.action != 'labeled'
+          && !github.event.pull_request.draft
+          && github.base_ref == 'main'
+          && startsWith(github.head_ref, 'batch/')
+          && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: deathstar
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          # Pin to the labeled head SHA, not the merge ref, so every job runs
-          # exactly the commit the maintainer labeled. Empty off-PR events.
+          # Pin to the PR head SHA, not the merge ref, so every job runs
+          # exactly the commit that was labeled or pushed. Empty off-PR events.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           clean: false
 

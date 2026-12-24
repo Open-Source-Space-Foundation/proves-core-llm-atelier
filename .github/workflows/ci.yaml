@@ -2,13 +2,18 @@ name: ci
 
 # Every job here answers a pull request within minutes and needs no bench
 # hardware: the simulator (`sitl`) runs the integration tests. The tests on the
-# bench boards live in bench.yaml, which runs on pushes to main and on pull
-# requests labelled `test-bench`.
+# bench boards live in bench.yaml, which runs when a `batch/**` branch goes to
+# main, on pushes to main and on pull requests labelled `test-bench`.
+#
+# A PR into any branch runs these jobs, so a fix aimed at a batch branch gets
+# the same answer as one aimed at main. A push to a batch branch (a fix landing
+# on it) runs them again on the combined batch, the 32-bit sim included.
 on:
   pull_request:
   push:
     branches:
       - main
+      - batch/**
 
 # The integration jobs only read the repository; artifact up/download uses the
 # per-run artifact scope, not contents: write.
