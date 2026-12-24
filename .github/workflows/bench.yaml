@@ -119,9 +119,9 @@ jobs:
       - name: Bootstrap GDS
         uses: ./.github/actions/bootstrap-gds
 
-      - name: Run the coil stall probe only (scratch branch)
+      - name: Idle with faces on (scratch branch)
         run: |
-          make test-integration TEST=coil_stall_probe_test.py PYTEST_ARGS="-s -rA"
+          make test-integration TEST=face1_idle_probe_test.py PYTEST_ARGS="-s -rA"
 
       - name: Format Filesystem
         if: always()
