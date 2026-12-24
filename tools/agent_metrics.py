@@ -89,6 +89,7 @@ class PullMetrics:
     # Latest list-price estimate per agent session, from agent-cost records.
     session_usd: dict[str, float] = field(default_factory=dict)
     session_role: dict[str, str] = field(default_factory=dict)
+    session_at: dict[str, str] = field(default_factory=dict)
 
     @property
     def cost_usd(self) -> float | None:
@@ -177,17 +178,47 @@ def parse_cost(body: str) -> tuple[str, str, float] | None:
     raw = json.loads(marker.group(1))
     if raw.get("role") not in COST_ROLES:
         raise ValueError(f"role must be one of {COST_ROLES}: {raw}")
+    if not isinstance(raw.get("usd"), (int, float)):
+        raise ValueError(f"usd must be a number: {raw}")
     return str(raw["session"]), raw["role"], float(raw["usd"])
 
 
 def apply_costs(pull: PullMetrics, records: list[dict]) -> None:
     """Keep the latest cost record of each session on the PR."""
     for record in sorted(records, key=lambda r: r["at"]):
-        cost = parse_cost(record["body"])
+        try:
+            cost = parse_cost(record["body"])
+        except (ValueError, KeyError, json.JSONDecodeError) as err:
+            # Cost is posted after the fact and gates nothing: skip a bad record.
+            print(
+                f"::warning::PR #{pull.number}: skipped agent-cost record: {err}",
+                file=sys.stderr,
+            )
+            continue
         if cost:
             session, role, usd = cost
             pull.session_usd[session] = usd
             pull.session_role[session] = role
+            pull.session_at[session] = record["at"]
+
+
+def split_shared_sessions(pulls: list[PullMetrics]) -> None:
+    """Turn cumulative session costs into per-PR costs.
+
+    A session's cost only grows. When one session worked on several PRs, each
+    PR's record holds the running total when it was posted, so a PR is charged
+    the increase since the session's previous record on an earlier PR.
+    """
+    by_session: dict[str, list[tuple[str, PullMetrics]]] = {}
+    for p in pulls:
+        for session, at in p.session_at.items():
+            by_session.setdefault(session, []).append((at, p))
+    for session, entries in by_session.items():
+        previous = 0.0
+        for _, p in sorted(entries, key=lambda e: e[0]):
+            cumulative = p.session_usd[session]
+            p.session_usd[session] = round(max(cumulative - previous, 0.0), 2)
+            previous = max(previous, cumulative)
 
 
 def find_ticket(pr_body: str) -> tuple[str, int | None, str | None]:
@@ -359,6 +390,7 @@ def report(args: argparse.Namespace) -> int:
         ),
         key=lambda p: p.number,
     )
+    split_shared_sessions(pulls)
     summary = summarize(pulls)
     if args.json:
         rows = [

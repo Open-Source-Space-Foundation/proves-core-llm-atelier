@@ -8,6 +8,17 @@
 #include <algorithm>
 #include <cerrno>
 
+namespace {
+
+//! The ground can set useconds to any U32, but Fw::TimeInterval asserts it is below 1 s, so carry the excess
+Fw::TimeInterval toTimeInterval(const Fw::TimeIntervalValue& value) {
+    constexpr U32 US_PER_S = 1000000;
+    const U64 seconds = static_cast<U64>(value.get_seconds()) + value.get_useconds() / US_PER_S;
+    return Fw::TimeInterval(static_cast<U32>(std::min<U64>(seconds, 0xFFFFFFFF)), value.get_useconds() % US_PER_S);
+}
+
+}  // namespace
+
 namespace Components {
 
 // ----------------------------------------------------------------------
@@ -15,22 +26,7 @@ namespace Components {
 // ----------------------------------------------------------------------
 
 DetumbleManager ::DetumbleManager(const char* const compName)
-    : DetumbleManagerComponentBase(compName),
-      m_bdot(),
-      m_strategy_selector(),
-      m_x_plus_magnetorquer(),
-      m_x_minus_magnetorquer(),
-      m_y_plus_magnetorquer(),
-      m_y_minus_magnetorquer(),
-      m_z_minus_magnetorquer() {
-    // Compile-time verification that internal CoilShape enum matches FPP-generated enum
-    static_assert(
-        static_cast<U8>(Magnetorquer::CoilShape::CIRCULAR) == static_cast<U8>(Components::CoilShape::CIRCULAR),
-        "Internal CoilShape::CIRCULAR value must match FPP enum");
-    static_assert(
-        static_cast<U8>(Magnetorquer::CoilShape::RECTANGULAR) == static_cast<U8>(Components::CoilShape::RECTANGULAR),
-        "Internal CoilShape::RECTANGULAR value must match FPP enum");
-
+    : DetumbleManagerComponentBase(compName), m_bdot(), m_strategy_selector() {
     // Compile-time verification that internal DetumbleStrategy enum matches FPP-generated enum
     static_assert(
         static_cast<U8>(StrategySelector::Strategy::IDLE) == static_cast<U8>(Components::DetumbleStrategy::IDLE),
@@ -108,68 +104,6 @@ void DetumbleManager ::systemModeChanged_handler(FwIndexType portNum, const Comp
 void DetumbleManager ::SET_MODE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Components::DetumbleMode& mode) {
     this->setMode_handler(0, mode);
     this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::OK);
-}
-
-// ----------------------------------------------------------------------
-//  Public helper methods
-// ----------------------------------------------------------------------
-
-void DetumbleManager ::configure() {
-    Fw::ParamValid isValid;
-
-    // Initialize coil parameters from configuration parameters
-    F64 x_turns = this->paramGet_X_TURNS(isValid);
-    F64 y_turns = this->paramGet_Y_TURNS(isValid);
-    F64 z_turns = this->paramGet_Z_TURNS(isValid);
-
-    // X+ Coil
-    m_x_plus_magnetorquer.m_voltage = this->paramGet_X_PLUS_VOLTAGE(isValid);
-    m_x_plus_magnetorquer.m_resistance = this->paramGet_X_PLUS_RESISTANCE(isValid);
-    m_x_plus_magnetorquer.m_turns = x_turns;
-    m_x_plus_magnetorquer.m_direction_sign = Magnetorquer::DirectionSign::POSITIVE;
-    CoilShape xPlus_shape = this->paramGet_X_PLUS_SHAPE(isValid);
-    m_x_plus_magnetorquer.m_shape = static_cast<Magnetorquer::CoilShape>(static_cast<CoilShape::T>(xPlus_shape));
-    m_x_plus_magnetorquer.m_width = this->paramGet_X_PLUS_WIDTH(isValid);
-    m_x_plus_magnetorquer.m_length = this->paramGet_X_PLUS_LENGTH(isValid);
-
-    // X- Coil
-    m_x_minus_magnetorquer.m_voltage = this->paramGet_X_MINUS_VOLTAGE(isValid);
-    m_x_minus_magnetorquer.m_resistance = this->paramGet_X_MINUS_RESISTANCE(isValid);
-    m_x_minus_magnetorquer.m_turns = x_turns;
-    m_x_minus_magnetorquer.m_direction_sign = Magnetorquer::DirectionSign::NEGATIVE;
-    CoilShape xMinus_shape = this->paramGet_X_MINUS_SHAPE(isValid);
-    m_x_minus_magnetorquer.m_shape = static_cast<Magnetorquer::CoilShape>(static_cast<CoilShape::T>(xMinus_shape));
-    m_x_minus_magnetorquer.m_width = this->paramGet_X_MINUS_WIDTH(isValid);
-    m_x_minus_magnetorquer.m_length = this->paramGet_X_MINUS_LENGTH(isValid);
-
-    // Y+ Coil
-    m_y_plus_magnetorquer.m_voltage = this->paramGet_Y_PLUS_VOLTAGE(isValid);
-    m_y_plus_magnetorquer.m_resistance = this->paramGet_Y_PLUS_RESISTANCE(isValid);
-    m_y_plus_magnetorquer.m_turns = y_turns;
-    m_y_plus_magnetorquer.m_direction_sign = Magnetorquer::DirectionSign::POSITIVE;
-    CoilShape yPlus_shape = this->paramGet_Y_PLUS_SHAPE(isValid);
-    m_y_plus_magnetorquer.m_shape = static_cast<Magnetorquer::CoilShape>(static_cast<CoilShape::T>(yPlus_shape));
-    m_y_plus_magnetorquer.m_width = this->paramGet_Y_PLUS_WIDTH(isValid);
-    m_y_plus_magnetorquer.m_length = this->paramGet_Y_PLUS_LENGTH(isValid);
-
-    // Y- Coil
-    m_y_minus_magnetorquer.m_voltage = this->paramGet_Y_MINUS_VOLTAGE(isValid);
-    m_y_minus_magnetorquer.m_resistance = this->paramGet_Y_MINUS_RESISTANCE(isValid);
-    m_y_minus_magnetorquer.m_turns = y_turns;
-    m_y_minus_magnetorquer.m_direction_sign = Magnetorquer::DirectionSign::NEGATIVE;
-    CoilShape yMinus_shape = this->paramGet_Y_MINUS_SHAPE(isValid);
-    m_y_minus_magnetorquer.m_shape = static_cast<Magnetorquer::CoilShape>(static_cast<CoilShape::T>(yMinus_shape));
-    m_y_minus_magnetorquer.m_width = this->paramGet_Y_MINUS_WIDTH(isValid);
-    m_y_minus_magnetorquer.m_length = this->paramGet_Y_MINUS_LENGTH(isValid);
-
-    // Z- Coil
-    m_z_minus_magnetorquer.m_voltage = this->paramGet_Z_MINUS_VOLTAGE(isValid);
-    m_z_minus_magnetorquer.m_resistance = this->paramGet_Z_MINUS_RESISTANCE(isValid);
-    m_z_minus_magnetorquer.m_turns = z_turns;
-    m_z_minus_magnetorquer.m_direction_sign = Magnetorquer::DirectionSign::NEGATIVE;
-    CoilShape zMinus_shape = this->paramGet_Z_MINUS_SHAPE(isValid);
-    m_z_minus_magnetorquer.m_shape = static_cast<Magnetorquer::CoilShape>(static_cast<CoilShape::T>(zMinus_shape));
-    m_z_minus_magnetorquer.m_diameter = this->paramGet_Z_MINUS_DIAMETER(isValid);
 }
 
 // ----------------------------------------------------------------------
@@ -271,6 +205,9 @@ void DetumbleManager ::resetCycle() {
     this->m_torque_start_time = Fw::ZERO_TIME;
     this->m_cooldown_start_time = Fw::ZERO_TIME;
     this->m_state = DetumbleState::COOLDOWN;
+    // Not detumbling while disabled, so the downlink does not keep showing the last strategy
+    this->m_strategy = DetumbleStrategy::IDLE;
+    this->tlmWrite_DetumbleStrategy(this->m_strategy);
 }
 
 void DetumbleManager ::parameterUpdated(FwPrmIdType id) {
@@ -298,7 +235,7 @@ void DetumbleManager ::parameterUpdated(FwPrmIdType id) {
                 this->log_ACTIVITY_HI_DeadbandUpperThresholdParamSet(parameter);
                 this->tlmWrite_DeadbandUpperThresholdParam(parameter);
             }
-        }
+        } break;
         case DetumbleManager::PARAMID_DEADBAND_LOWER_THRESHOLD: {
             Fw::ParamValid is_valid;
             F64 parameter = this->paramGet_DEADBAND_LOWER_THRESHOLD(is_valid);
@@ -306,7 +243,7 @@ void DetumbleManager ::parameterUpdated(FwPrmIdType id) {
                 this->log_ACTIVITY_HI_DeadbandLowerThresholdParamSet(parameter);
                 this->tlmWrite_DeadbandLowerThresholdParam(parameter);
             }
-        }
+        } break;
         case DetumbleManager::PARAMID_GAIN: {
             Fw::ParamValid is_valid;
             F64 parameter = this->paramGet_GAIN(is_valid);
@@ -347,14 +284,6 @@ void DetumbleManager ::parameterUpdated(FwPrmIdType id) {
                 this->tlmWrite_XMinusResistanceParam(parameter);
             }
         } break;
-        case DetumbleManager::PARAMID_X_MINUS_SHAPE: {
-            Fw::ParamValid is_valid;
-            CoilShape parameter = this->paramGet_X_MINUS_SHAPE(is_valid);
-            if ((is_valid != Fw::ParamValid::INVALID) && (is_valid != Fw::ParamValid::UNINIT)) {
-                this->log_ACTIVITY_HI_XMinusShapeParamSet(parameter);
-                this->tlmWrite_XMinusShapeParam(parameter);
-            }
-        } break;
         case DetumbleManager::PARAMID_X_MINUS_VOLTAGE: {
             Fw::ParamValid is_valid;
             F64 parameter = this->paramGet_X_MINUS_VOLTAGE(is_valid);
@@ -385,14 +314,6 @@ void DetumbleManager ::parameterUpdated(FwPrmIdType id) {
             if ((is_valid != Fw::ParamValid::INVALID) && (is_valid != Fw::ParamValid::UNINIT)) {
                 this->log_ACTIVITY_HI_XPlusResistanceParamSet(parameter);
                 this->tlmWrite_XPlusResistanceParam(parameter);
-            }
-        } break;
-        case DetumbleManager::PARAMID_X_PLUS_SHAPE: {
-            Fw::ParamValid is_valid;
-            CoilShape parameter = this->paramGet_X_PLUS_SHAPE(is_valid);
-            if ((is_valid != Fw::ParamValid::INVALID) && (is_valid != Fw::ParamValid::UNINIT)) {
-                this->log_ACTIVITY_HI_XPlusShapeParamSet(parameter);
-                this->tlmWrite_XPlusShapeParam(parameter);
             }
         } break;
         case DetumbleManager::PARAMID_X_PLUS_VOLTAGE: {
@@ -435,14 +356,6 @@ void DetumbleManager ::parameterUpdated(FwPrmIdType id) {
                 this->tlmWrite_YMinusResistanceParam(parameter);
             }
         } break;
-        case DetumbleManager::PARAMID_Y_MINUS_SHAPE: {
-            Fw::ParamValid is_valid;
-            CoilShape parameter = this->paramGet_Y_MINUS_SHAPE(is_valid);
-            if ((is_valid != Fw::ParamValid::INVALID) && (is_valid != Fw::ParamValid::UNINIT)) {
-                this->log_ACTIVITY_HI_YMinusShapeParamSet(parameter);
-                this->tlmWrite_YMinusShapeParam(parameter);
-            }
-        } break;
         case DetumbleManager::PARAMID_Y_MINUS_VOLTAGE: {
             Fw::ParamValid is_valid;
             F64 parameter = this->paramGet_Y_MINUS_VOLTAGE(is_valid);
@@ -473,14 +386,6 @@ void DetumbleManager ::parameterUpdated(FwPrmIdType id) {
             if ((is_valid != Fw::ParamValid::INVALID) && (is_valid != Fw::ParamValid::UNINIT)) {
                 this->log_ACTIVITY_HI_YPlusResistanceParamSet(parameter);
                 this->tlmWrite_YPlusResistanceParam(parameter);
-            }
-        } break;
-        case DetumbleManager::PARAMID_Y_PLUS_SHAPE: {
-            Fw::ParamValid is_valid;
-            CoilShape parameter = this->paramGet_Y_PLUS_SHAPE(is_valid);
-            if ((is_valid != Fw::ParamValid::INVALID) && (is_valid != Fw::ParamValid::UNINIT)) {
-                this->log_ACTIVITY_HI_YPlusShapeParamSet(parameter);
-                this->tlmWrite_YPlusShapeParam(parameter);
             }
         } break;
         case DetumbleManager::PARAMID_Y_PLUS_VOLTAGE: {
@@ -523,14 +428,6 @@ void DetumbleManager ::parameterUpdated(FwPrmIdType id) {
                 this->tlmWrite_ZMinusResistanceParam(parameter);
             }
         } break;
-        case DetumbleManager::PARAMID_Z_MINUS_SHAPE: {
-            Fw::ParamValid is_valid;
-            CoilShape parameter = this->paramGet_Z_MINUS_SHAPE(is_valid);
-            if ((is_valid != Fw::ParamValid::INVALID) && (is_valid != Fw::ParamValid::UNINIT)) {
-                this->log_ACTIVITY_HI_ZMinusShapeParamSet(parameter);
-                this->tlmWrite_ZMinusShapeParam(parameter);
-            }
-        } break;
         case DetumbleManager::PARAMID_Z_MINUS_VOLTAGE: {
             Fw::ParamValid is_valid;
             F64 parameter = this->paramGet_Z_MINUS_VOLTAGE(is_valid);
@@ -569,8 +466,7 @@ void DetumbleManager ::stateCooldownActions() {
     // Calculate elapsed torquing duration
     Fw::Time current_time = this->getTime();
     Fw::TimeInterval cooldown_duration = Fw::TimeInterval(this->m_cooldown_start_time, current_time);
-    Fw::TimeInterval required_cooldown_duration(cooldown_duration_param.get_seconds(),
-                                                cooldown_duration_param.get_useconds());
+    const Fw::TimeInterval required_cooldown_duration = toTimeInterval(cooldown_duration_param);
 
     // Exit COOLDOWN once the duration has elapsed and every coil is off, so no coil corrupts the next readings
     if (Fw::TimeInterval::compare(cooldown_duration, required_cooldown_duration) == Fw::TimeInterval::GT &&
@@ -616,6 +512,7 @@ void DetumbleManager ::stateSensingAngularVelocityActions() {
     StrategySelector::Strategy detumble_strategy =
         this->m_strategy_selector.fromAngularVelocityMagnitude(angular_velocity_magnitude_deg_sec);
     this->m_strategy = static_cast<DetumbleStrategy::T>(detumble_strategy);
+    this->tlmWrite_DetumbleStrategy(this->m_strategy);
 
     // Perform actions upon exiting SENSING_ANGULAR_VELOCITY state
     this->stateExitSensingAngularVelocityActions(angular_velocity_magnitude_deg_sec);
@@ -714,14 +611,43 @@ void DetumbleManager ::stateSensingMagneticFieldActions() {
     this->tlmWrite_TimeBetweenMagneticFieldReadings(Fw::TimeIntervalValue(spacing_us / 1000000, spacing_us % 1000000));
 
     const std::array<double, 3> magnetic_moment = this->m_bdot.getMagneticMoment();
-    DriveLevels drive_levels{};
-    drive_levels[MagnetorquerCoil::X_PLUS] = this->m_x_plus_magnetorquer.magneticMomentToCurrent(magnetic_moment[0]);
-    drive_levels[MagnetorquerCoil::X_MINUS] = this->m_x_minus_magnetorquer.magneticMomentToCurrent(magnetic_moment[0]);
-    drive_levels[MagnetorquerCoil::Y_PLUS] = this->m_y_plus_magnetorquer.magneticMomentToCurrent(magnetic_moment[1]);
-    drive_levels[MagnetorquerCoil::Y_MINUS] = this->m_y_minus_magnetorquer.magneticMomentToCurrent(magnetic_moment[1]);
-    drive_levels[MagnetorquerCoil::Z_MINUS] = this->m_z_minus_magnetorquer.magneticMomentToCurrent(magnetic_moment[2]);
     this->m_bdot.emptySampleSet();
-    this->beginTorque(drive_levels, DetumbleState::ACTUATING_BDOT);
+    this->beginTorque(this->bdotDriveLevels(magnetic_moment), DetumbleState::ACTUATING_BDOT);
+}
+
+DetumbleManager::DriveLevels DetumbleManager ::bdotDriveLevels(const std::array<double, 3>& magnetic_moment) {
+    // Built from the parameters on every pulse, so a coil parameter takes effect on the next pulse
+    Fw::ParamValid isValid;
+    const F64 x_turns = this->paramGet_X_TURNS(isValid);
+    const F64 y_turns = this->paramGet_Y_TURNS(isValid);
+    const F64 z_turns = this->paramGet_Z_TURNS(isValid);
+    const Magnetorquer x_plus(
+        x_turns,
+        Magnetorquer::rectangleArea(this->paramGet_X_PLUS_WIDTH(isValid), this->paramGet_X_PLUS_LENGTH(isValid)),
+        this->paramGet_X_PLUS_VOLTAGE(isValid), this->paramGet_X_PLUS_RESISTANCE(isValid), Magnetorquer::POSITIVE);
+    const Magnetorquer x_minus(
+        x_turns,
+        Magnetorquer::rectangleArea(this->paramGet_X_MINUS_WIDTH(isValid), this->paramGet_X_MINUS_LENGTH(isValid)),
+        this->paramGet_X_MINUS_VOLTAGE(isValid), this->paramGet_X_MINUS_RESISTANCE(isValid), Magnetorquer::NEGATIVE);
+    const Magnetorquer y_plus(
+        y_turns,
+        Magnetorquer::rectangleArea(this->paramGet_Y_PLUS_WIDTH(isValid), this->paramGet_Y_PLUS_LENGTH(isValid)),
+        this->paramGet_Y_PLUS_VOLTAGE(isValid), this->paramGet_Y_PLUS_RESISTANCE(isValid), Magnetorquer::POSITIVE);
+    const Magnetorquer y_minus(
+        y_turns,
+        Magnetorquer::rectangleArea(this->paramGet_Y_MINUS_WIDTH(isValid), this->paramGet_Y_MINUS_LENGTH(isValid)),
+        this->paramGet_Y_MINUS_VOLTAGE(isValid), this->paramGet_Y_MINUS_RESISTANCE(isValid), Magnetorquer::NEGATIVE);
+    const Magnetorquer z_minus(z_turns, Magnetorquer::circleArea(this->paramGet_Z_MINUS_DIAMETER(isValid)),
+                               this->paramGet_Z_MINUS_VOLTAGE(isValid), this->paramGet_Z_MINUS_RESISTANCE(isValid),
+                               Magnetorquer::NEGATIVE);
+
+    DriveLevels drive_levels{};
+    drive_levels[MagnetorquerCoil::X_PLUS] = x_plus.magneticMomentToCurrent(magnetic_moment[0]);
+    drive_levels[MagnetorquerCoil::X_MINUS] = x_minus.magneticMomentToCurrent(magnetic_moment[0]);
+    drive_levels[MagnetorquerCoil::Y_PLUS] = y_plus.magneticMomentToCurrent(magnetic_moment[1]);
+    drive_levels[MagnetorquerCoil::Y_MINUS] = y_minus.magneticMomentToCurrent(magnetic_moment[1]);
+    drive_levels[MagnetorquerCoil::Z_MINUS] = z_minus.magneticMomentToCurrent(magnetic_moment[2]);
+    return drive_levels;
 }
 
 void DetumbleManager ::beginTorque(const DriveLevels& drive_levels, DetumbleState::T actuating_state) {
@@ -735,12 +661,12 @@ void DetumbleManager ::stateActuatingActions() {
     Fw::ParamValid isValid;
     const Fw::TimeIntervalValue torque_duration_param = this->paramGet_TORQUE_DURATION(isValid);
     const Fw::TimeInterval torque_duration(this->m_torque_start_time, this->getTime());
-    const Fw::TimeInterval required_torque_duration(torque_duration_param.get_seconds(),
-                                                    torque_duration_param.get_useconds());
+    const Fw::TimeInterval required_torque_duration = toTimeInterval(torque_duration_param);
     if (Fw::TimeInterval::compare(torque_duration, required_torque_duration) != Fw::TimeInterval::GT) {
         return;
     }
 
+    this->tlmWrite_TorqueDuration(Fw::TimeIntervalValue(torque_duration.getSeconds(), torque_duration.getUSeconds()));
     this->stopMagnetorquers();
     this->m_torque_start_time = Fw::ZERO_TIME;
     this->m_state = DetumbleState::COOLDOWN;

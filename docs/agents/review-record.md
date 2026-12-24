@@ -65,23 +65,28 @@ The tool takes the ticket's start time from, in order:
 
 ## Record the cost
 
-At the end of its last turn on a PR, each agent session posts one PR comment
-with its cost so far:
+Whoever runs the loop records each agent session's cost on the PR it worked on,
+as a PR comment:
 
 ```html
 <!-- agent-cost {"session": "session_013c...", "role": "fixer", "usd": 12.16} -->
 ```
 
-- `session`: the session's own id.
+- `session`: the agent session's id.
 - `role`: `fixer`, `reviewer` or `other`.
-- `usd`: `external_metadata.usage.cost_usd` from `get_session` called with no
-  arguments. It is the session's token use at list prices, subagents included,
-  up to the end of the previous turn. It is an estimate: a subscription is not
-  billed per token.
+- `usd`: `external_metadata.usage.cost_usd` from `get_session` on that id. It
+  is the session's token use at list prices, subagents included. It is an
+  estimate: a subscription is not billed per token.
 
-A later record from the same session replaces the earlier one. The PR's cost is
-the sum over its sessions. Sessions update their cost only at the end of a turn,
-so the record gives the cost per session, not per step inside a turn.
+Read it from outside the session, once the session is idle. The field appears
+and updates only when a turn ends, so a session that reads its own cost
+mid-turn gets nothing or a stale value.
+
+`usd` is the session's running total. A later record from the same session on
+the same PR replaces the earlier one. When one session works on several PRs,
+post its running total on each PR as that PR finishes, and do not update the
+earlier PRs' records: the tool charges each PR the increase since the
+session's previous record.
 
 ## The `ledger` check
 

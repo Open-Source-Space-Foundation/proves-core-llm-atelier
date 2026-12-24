@@ -55,6 +55,26 @@ TEST(Error, MissedReadRestartsSampleSet) {
     tester.testMissedReadRestartsSampleSet();
 }
 
+TEST(Parameters, OverlongUsecondsCarryIntoSeconds) {
+    Components::DetumbleManagerTester tester;
+    tester.testOverlongUsecondsCarryIntoSeconds();
+}
+
+TEST(Parameters, DeadbandParamSetAnnouncesOnlyItself) {
+    Components::DetumbleManagerTester tester;
+    tester.testDeadbandParamSetAnnouncesOnlyItself();
+}
+
+TEST(Parameters, CoilParameterAppliesWithoutReboot) {
+    Components::DetumbleManagerTester tester;
+    tester.testCoilParameterAppliesWithoutReboot();
+}
+
+TEST(Nominal, StrategyIsTelemetered) {
+    Components::DetumbleManagerTester tester;
+    tester.testStrategyIsTelemetered();
+}
+
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
