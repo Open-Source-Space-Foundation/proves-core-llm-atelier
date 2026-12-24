@@ -15,7 +15,7 @@ SafeModeReason Test Coverage:
 | Reason           | Value | Test                    | Status                          |
 |------------------|-------|-------------------------|---------------------------------|
 | NONE             | 0     | test_safe_01, 03        | ✅ Automated                    |
-| LOW_BATTERY      | 1     | test_safe_05, 06        | ⏸️ Manual (voltage control)     |
+| LOW_BATTERY      | 1     | test_safe_12, 13        | ✅ Automated (05/06 manual)     |
 | SYSTEM_FAULT     | 2     | test_safe_07            | ⏸️ Manual (power cycle)         |
 | GROUND_COMMAND   | 3     | test_safe_02, 04, 10    | ✅ Automated (10: slow, reboot) |
 | EXTERNAL_REQUEST | 4     | N/A                     | ❌ Internal port only           |
@@ -26,7 +26,8 @@ Note: EXTERNAL_REQUEST is triggered via forceSafeMode port (used by other compon
       LORA is triggered by LoRa driver when communication timeout/fault occurs.
       These cannot be tested via ground commands in integration tests.
 
-Total: 9 tests (5 automated, 4 manual)
+Total: 12 tests (8 automated, 4 manual). test_safe_12 and 13 drive LOW_BATTERY from the live INA219
+reading by moving the thresholds around it, so they need no voltage control.
 
 SafeModeReason enum values: NONE=0, LOW_BATTERY=1, SYSTEM_FAULT=2, GROUND_COMMAND=3, EXTERNAL_REQUEST=4, LORA=5, COMMAND_LOSS=6
 Mode enum values: SAFE_MODE=1, NORMAL=2
@@ -708,3 +709,167 @@ def test_safe_11_exit_safe_mode_in_normal_does_not_abort_a_sequence(
         assert get_current_mode(fprime_test_api) == MODE_NORMAL
     finally:
         fprime_test_api.send_command(f"{_file_manager}.RemoveFile", [on_board, True])
+
+
+# ==============================================================================
+# Live-voltage and parameter-guard tests (default bench run: no jumper, no reboot)
+# ==============================================================================
+# They move thresholds around the board's own INA219 reading, so they need the battery
+# board (skipped on a bare board, as power_monitor_test is). Parameters are PRM_SET only,
+# never saved, so a reboot also restores them if a cancelled job skips the teardown.
+
+_PARAM_DEFAULTS = {
+    "SafeModeEntryVoltage": str(SAFE_MODE_ENTRY_VOLTAGE),
+    "SafeModeRecoveryVoltage": str(SAFE_MODE_RECOVERY_VOLTAGE),
+    "SafeModeDebounceSeconds": str(SAFE_MODE_DEBOUNCE_SECONDS),
+    "COMM_LOSS_TIME": json.dumps(
+        {"seconds": COMM_LOSS_TIME_DAYS * 24 * 3600, "useconds": 0}
+    ),
+}
+
+
+def _set_param(fprime_test_api: IntegrationTestAPI, name: str, value: str):
+    """Set a ModeManager parameter, retrying on a lost ack (clears the histories)."""
+    # F Prime upper-cases parameter names in the generated PRM_SET mnemonics
+    proves_send_and_assert_command(
+        fprime_test_api, f"{component}.{name.upper()}_PRM_SET", [value]
+    )
+
+
+def _trigger_param(fprime_test_api: IntegrationTestAPI, name: str, value: str):
+    """Set a parameter once, keeping the histories, so the event it causes stays visible."""
+    fprime_test_api.send_and_assert_command(
+        f"{component}.{name.upper()}_PRM_SET", [value], timeout=10
+    )
+
+
+def _start_watchdog(fprime_test_api: IntegrationTestAPI):
+    try:
+        proves_send_and_assert_command(fprime_test_api, f"{_watchdog}.START_WATCHDOG")
+    except Exception as e:
+        logger.warning(f"Could not restart the watchdog: {e}")
+
+
+@pytest.fixture
+def restore_mode_parameters(fprime_test_api: IntegrationTestAPI):
+    """Put the ModeManager parameters back to the FPP defaults and keep the watchdog running, pass or fail.
+
+    The watchdog goes first: a command loss stops it, and the external watchdog cuts power about 44 s later.
+    Recovery 9.5 V, then entry, then recovery keeps the entry/recovery pair valid from any state the tests leave.
+    """
+    yield
+    _start_watchdog(fprime_test_api)
+    restore = [
+        ("SafeModeRecoveryVoltage", "9.5"),
+        ("SafeModeEntryVoltage", _PARAM_DEFAULTS["SafeModeEntryVoltage"]),
+        ("SafeModeRecoveryVoltage", _PARAM_DEFAULTS["SafeModeRecoveryVoltage"]),
+        ("SafeModeDebounceSeconds", _PARAM_DEFAULTS["SafeModeDebounceSeconds"]),
+        ("COMM_LOSS_TIME", _PARAM_DEFAULTS["COMM_LOSS_TIME"]),
+    ]
+    for name, value in restore:
+        try:
+            _set_param(fprime_test_api, name, value)
+        except Exception as e:  # keep restoring the rest
+            logger.warning(f"Teardown: could not restore {name}: {e}")
+    _start_watchdog(fprime_test_api)
+
+
+def _enter_low_battery_from_live_voltage(fprime_test_api: IntegrationTestAPI):
+    """Raise the thresholds above the board's voltage (a 2S pack tops out near 8.4 V)."""
+    # Recovery first, so entry never sits at or above it
+    _set_param(fprime_test_api, "SafeModeRecoveryVoltage", "9.5")
+    _set_param(fprime_test_api, "SafeModeDebounceSeconds", "2")
+    _trigger_param(fprime_test_api, "SafeModeEntryVoltage", "9.0")
+    entry = fprime_test_api.assert_event(f"{component}.AutoSafeModeEntry", timeout=15)
+    assert str(entry.args[0].val) == SAFE_MODE_REASON_LOW_BATTERY
+    voltage = entry.args[1].val
+    assert 1.0 < voltage < 9.0, (
+        f"AutoSafeModeEntry should carry the live INA219 voltage, got {voltage}"
+    )
+
+
+def _leave_low_battery_from_live_voltage(fprime_test_api: IntegrationTestAPI):
+    """Drop both thresholds under the board's voltage: LOW_BATTERY safe mode ends on its own."""
+    _set_param(fprime_test_api, "SafeModeEntryVoltage", "0.5")
+    _trigger_param(fprime_test_api, "SafeModeRecoveryVoltage", "1.0")
+    fprime_test_api.assert_event(f"{component}.AutoSafeModeExit", timeout=15)
+    assert get_current_mode(fprime_test_api) == MODE_NORMAL
+
+
+@pytest.mark.requires_battery
+def test_safe_12_low_battery_follows_live_voltage(
+    fprime_test_api: IntegrationTestAPI, start_gds, restore_mode_parameters
+):
+    """The real INA219 reading drives LOW_BATTERY safe mode in, and out again on its own."""
+    _enter_low_battery_from_live_voltage(fprime_test_api)
+    assert get_current_mode(fprime_test_api) == MODE_SAFE_MODE
+    assert str(get_safe_mode_reason(fprime_test_api)) == SAFE_MODE_REASON_LOW_BATTERY
+    _leave_low_battery_from_live_voltage(fprime_test_api)
+
+
+@pytest.mark.requires_battery
+@pytest.mark.uart_only(
+    reason="Command loss stops the watchdog; a lossy radio link may not restart it within 44 s"
+)
+def test_safe_13_command_loss_keeps_low_battery_reason(
+    fprime_test_api: IntegrationTestAPI, start_gds, restore_mode_parameters
+):
+    """
+    A command loss in LOW_BATTERY safe mode does not re-enter safe mode or replace the reason,
+    so voltage recovery still ends it. The watchdog it stops is restarted at once.
+    """
+    _enter_low_battery_from_live_voltage(fprime_test_api)
+
+    fprime_test_api.clear_histories()  # the entry above logged its own EnteringSafeMode
+    _trigger_param(
+        fprime_test_api, "COMM_LOSS_TIME", json.dumps({"seconds": 3, "useconds": 0})
+    )
+    try:
+        fprime_test_api.assert_event(f"{component}.CommandLossDetected", timeout=15)
+        time.sleep(1)
+        fprime_test_api.assert_event_count(0, f"{component}.EnteringSafeMode")
+    finally:
+        _start_watchdog(fprime_test_api)
+        _set_param(fprime_test_api, "COMM_LOSS_TIME", _PARAM_DEFAULTS["COMM_LOSS_TIME"])
+        _start_watchdog(fprime_test_api)
+    assert get_current_mode(fprime_test_api) == MODE_SAFE_MODE
+    assert str(get_safe_mode_reason(fprime_test_api)) == SAFE_MODE_REASON_LOW_BATTERY
+
+    _leave_low_battery_from_live_voltage(fprime_test_api)
+
+
+@pytest.mark.requires_battery
+def test_safe_14_invalid_mode_parameters_fall_back_to_defaults(
+    fprime_test_api: IntegrationTestAPI, start_gds, restore_mode_parameters
+):
+    """
+    Parameters that would flap the mode or power-cycle on every boot are reported and ignored.
+
+    An entry voltage of 9 V above the 8 V recovery would put a board reading under 9 V in
+    LOW_BATTERY safe mode within the 10 s debounce; a 0 s COMM_LOSS_TIME would stop the
+    watchdog on the next tick.
+    """
+    _trigger_param(fprime_test_api, "SafeModeEntryVoltage", "9.0")
+    fprime_test_api.assert_event(f"{component}.ModeParametersInvalid", timeout=5)
+    time.sleep(SAFE_MODE_DEBOUNCE_SECONDS + 3)
+    fprime_test_api.assert_event_count(0, f"{component}.AutoSafeModeEntry")
+    assert get_current_mode(fprime_test_api) == MODE_NORMAL
+
+    # A valid set clears the report, so the next bad one is reported again
+    _set_param(
+        fprime_test_api, "SafeModeEntryVoltage", _PARAM_DEFAULTS["SafeModeEntryVoltage"]
+    )
+    time.sleep(2)
+    fprime_test_api.clear_histories()
+    try:
+        _trigger_param(
+            fprime_test_api,
+            "COMM_LOSS_TIME",
+            json.dumps({"seconds": 0, "useconds": 500000}),
+        )
+        fprime_test_api.assert_event(f"{component}.ModeParametersInvalid", timeout=5)
+        time.sleep(3)
+        fprime_test_api.assert_event_count(0, f"{component}.CommandLossDetected")
+    finally:
+        _start_watchdog(fprime_test_api)
+        _set_param(fprime_test_api, "COMM_LOSS_TIME", _PARAM_DEFAULTS["COMM_LOSS_TIME"])
