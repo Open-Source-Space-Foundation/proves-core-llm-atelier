@@ -11,10 +11,7 @@ namespace Components {
 // Component construction and destruction
 // ----------------------------------------------------------------------
 
-Burnwire ::Burnwire(const char* const compName) : BurnwireComponentBase(compName) {
-    this->m_safetyCounter = 0;
-    this->m_state = Fw::On::OFF;
-}
+Burnwire ::Burnwire(const char* const compName) : BurnwireComponentBase(compName) {}
 
 Burnwire ::~Burnwire() {}
 
