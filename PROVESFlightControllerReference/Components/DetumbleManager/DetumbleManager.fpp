@@ -23,6 +23,14 @@ module Components {
         HYSTERESIS, @< Use hysteresis detumbling
     };
 
+    enum MagnetorquerCoil {
+        X_PLUS,  @< X+ face coil
+        X_MINUS, @< X- face coil
+        Y_PLUS,  @< Y+ face coil
+        Y_MINUS, @< Y- face coil
+        Z_MINUS, @< Z- face coil
+    }
+
     enum HysteresisAxis {
         X_AXIS, @< X axis
         Y_AXIS, @< Y axis
@@ -180,6 +188,13 @@ module Components {
 
         @ Event for reporting magnetic field period retrieval failure
         event MagneticFieldSamplingPeriodRetrievalFailed() severity warning low format "Failed to retrieve magnetic field sampling frequency." throttle 5
+
+        @ A coil driver refused a drive level, so that coil may not torque as commanded
+        event MagnetorquerStartFailed(coil: MagnetorquerCoil) severity warning low format "Failed to start magnetorquer {}." throttle 5
+
+        @ A coil driver refused a stop, so that coil may still be energized. The stop is retried every cycle and
+        @ reported again only after it has once succeeded.
+        event MagnetorquerStopFailed(coil: MagnetorquerCoil) severity warning high format "Failed to stop magnetorquer {}, retrying."
 
         @ Event for reporting angular velocity retrieval failure
         event AngularVelocityRetrievalFailed() severity warning low format "Failed to retrieve angular velocity." throttle 5

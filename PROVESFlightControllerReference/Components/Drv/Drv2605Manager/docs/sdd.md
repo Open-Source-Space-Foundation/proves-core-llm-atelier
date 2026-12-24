@@ -68,7 +68,7 @@ classDiagram
 | Name                 | Type                            | Direction  | Description                                                                                                  |
 | -------------------- | ------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------ |
 | start                | Drv.StartMagnetorquer           | guarded input | Starts output on the DRV2605 with a signed value [-127, 127]. Internally initializes and configures device. |
-| stop                 | Drv.StopMagnetorquer            | guarded input | Stops output by issuing a zero-value RTP update through `start_handler`.                                     |
+| stop                 | Drv.StopMagnetorquer            | guarded input | Stops output by issuing a zero-value RTP update through `start_handler`. Returns success without I2C when the face is unpowered or the device has not been initialized since power-on, because the coil drives nothing then.                                     |
 | loadSwitchStateChanged | Components.loadSwitchStateChanged | guarded input | Notifies the component when the power-domain load switch changes state, driving (de)initialization timing.  |
 | timeCaller           | time get                        | time get   | Provides current time used to implement the load-switch stabilization timeout.                              |
 | cmdRegOut            | command reg                     | output     | Registers the `START` and `STOP` commands.                                                                  |
