@@ -8,6 +8,7 @@ module ReferenceDeployment {
     rateGroup50Hz
     rateGroup10Hz
     rateGroup1Hz
+    rateGroupStorage
   }
 
   deployment topology ReferenceDeployment {
@@ -28,6 +29,7 @@ module ReferenceDeployment {
     instance rateGroup50Hz
     instance rateGroup10Hz
     instance rateGroup1Hz
+    instance rateGroupStorage
     instance rateGroupDriver
     instance timer
     instance lora
@@ -273,9 +275,6 @@ module ReferenceDeployment {
       #rateGroup10Hz.RateGroupMemberOut[3] -> ComCcsdsSband.aggregator.timeout
       rateGroup10Hz.RateGroupMemberOut[4] -> peripheralUartDriver.schedIn
       rateGroup10Hz.RateGroupMemberOut[6] -> FileHandling.fileManager.schedIn
-      rateGroup10Hz.RateGroupMemberOut[7] -> cmdSeq.schedIn
-      rateGroup10Hz.RateGroupMemberOut[8] -> payloadSeq.schedIn
-      rateGroup10Hz.RateGroupMemberOut[9] -> safeModeSeq.schedIn
       rateGroup10Hz.RateGroupMemberOut[10] -> downlinkDelay.run
       #rateGroup10Hz.RateGroupMemberOut[11] -> sband.run
       #rateGroup10Hz.RateGroupMemberOut[12] -> comDelaySband.run
@@ -293,7 +292,7 @@ module ReferenceDeployment {
       rateGroup1Hz.RateGroupMemberOut[7] -> telemetryDelay.runIn
       rateGroup1Hz.RateGroupMemberOut[8] -> burnwire.schedIn
       rateGroup1Hz.RateGroupMemberOut[9] -> antennaDeployer.schedIn
-      rateGroup1Hz.RateGroupMemberOut[10] -> fsSpace.run
+      rateGroup1Hz.RateGroupMemberOut[10] -> ComCcsdsUart.comQueue.run
       rateGroup1Hz.RateGroupMemberOut[11] -> payloadBufferManager.schedIn
       rateGroup1Hz.RateGroupMemberOut[12] -> ComCcsdsUart.commsBufferManager.schedIn
       rateGroup1Hz.RateGroupMemberOut[13] -> FileHandling.fileDownlink.Run
@@ -302,11 +301,20 @@ module ReferenceDeployment {
       rateGroup1Hz.RateGroupMemberOut[16] -> modeManager.run
       rateGroup1Hz.RateGroupMemberOut[17] -> adcs.run
       rateGroup1Hz.RateGroupMemberOut[18] -> thermalManager.run
-      rateGroup1Hz.RateGroupMemberOut[19] -> ComCcsdsUart.tcSecurityDeframer.run
-      rateGroup1Hz.RateGroupMemberOut[20] -> ComCcsdsLora.tcSecurityDeframer.run
-      #rateGroup1Hz.RateGroupMemberOut[21] -> ComCcsdsSband.tcSecurityDeframer.run
-      rateGroup1Hz.RateGroupMemberOut[22] -> Update.deltaPatcher.run
+      # A sequencer's schedIn queue asserts when full. At 1 Hz its 20 slots outlast the 5 s health-ping FATAL, so a
+      # stalled sequencer ends in a health FATAL, not a queue-full assert.
+      rateGroup1Hz.RateGroupMemberOut[22] -> cmdSeq.schedIn
       rateGroup1Hz.RateGroupMemberOut[23] -> lora.run
+      rateGroup1Hz.RateGroupMemberOut[24] -> payloadSeq.schedIn
+      rateGroup1Hz.RateGroupMemberOut[25] -> safeModeSeq.schedIn
+
+      # Storage rate group (1 Hz, low priority): blocking file-system work, kept off the thread that strokes the watchdog
+      rateGroupDriver.CycleOut[Ports_RateGroups.rateGroupStorage] -> rateGroupStorage.CycleIn
+      rateGroupStorage.RateGroupMemberOut[0] -> fsSpace.run
+      rateGroupStorage.RateGroupMemberOut[1] -> Update.deltaPatcher.run
+      rateGroupStorage.RateGroupMemberOut[2] -> ComCcsdsUart.tcSecurityDeframer.run
+      rateGroupStorage.RateGroupMemberOut[3] -> ComCcsdsLora.tcSecurityDeframer.run
+      #rateGroupStorage.RateGroupMemberOut[4] -> ComCcsdsSband.tcSecurityDeframer.run
 
     }
 

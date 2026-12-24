@@ -83,6 +83,10 @@ enum { WARN = 3, FATAL = 5 };
 namespace ReferenceDeployment_rateGroup1Hz {
 enum { WARN = 3, FATAL = 5 };
 }
+// Runs blocking file-system work, so it tolerates SD stalls as long as FileHandling_fileManager does.
+namespace ReferenceDeployment_rateGroupStorage {
+enum { WARN = 30, FATAL = 60 };
+}
 namespace ReferenceDeployment_rateGroup1_6Hz {
 enum { WARN = 3, FATAL = 5 };
 }

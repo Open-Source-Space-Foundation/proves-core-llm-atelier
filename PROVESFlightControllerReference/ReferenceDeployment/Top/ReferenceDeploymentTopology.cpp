@@ -12,6 +12,7 @@
 #include <Fw/Logger/Logger.hpp>
 #include <Fw/Types/MallocAllocator.hpp>
 
+#include "FprimeExtras/Update/Subtopology/UpdateConfig/FppConstantsAc.hpp"
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/spi.h>
 
@@ -35,6 +36,26 @@ static const struct gpio_dt_spec payloadBatteryLoadSwitchGpio =
 // Allows easy reference to objects in FPP/autocoder required namespaces
 using namespace ReferenceDeployment;
 
+// Every F' task stack comes from Zephyr's dynamic thread pool (CONFIG_DYNAMIC_THREAD_ALLOC=n), and a task that asks for
+// more than a pool stack fails to start and asserts at boot.
+constexpr FwSizeType POOL_STACK_SIZE = CONFIG_DYNAMIC_THREAD_STACK_SIZE;
+static_assert(Default::STACK_SIZE <= POOL_STACK_SIZE, "Default stack exceeds the thread pool stack");
+static_assert(CdhCoreConfig::StackSizes::cmdDisp <= POOL_STACK_SIZE, "cmdDisp stack exceeds the thread pool stack");
+static_assert(CdhCoreConfig::StackSizes::events <= POOL_STACK_SIZE, "events stack exceeds the thread pool stack");
+static_assert(CdhCoreConfig::StackSizes::tlmSend <= POOL_STACK_SIZE, "tlmSend stack exceeds the thread pool stack");
+static_assert(ComCcsdsConfig::StackSizes::comQueue <= POOL_STACK_SIZE, "comQueue stack exceeds the thread pool stack");
+static_assert(ComCcsdsConfig::StackSizes::aggregator <= POOL_STACK_SIZE,
+              "aggregator stack exceeds the thread pool stack");
+static_assert(FileHandlingConfig::StackSizes::fileUplink <= POOL_STACK_SIZE,
+              "fileUplink stack exceeds the thread pool stack");
+static_assert(FileHandlingConfig::StackSizes::fileDownlink <= POOL_STACK_SIZE,
+              "fileDownlink stack exceeds the thread pool stack");
+static_assert(FileHandlingConfig::StackSizes::fileManager <= POOL_STACK_SIZE,
+              "fileManager stack exceeds the thread pool stack");
+static_assert(FileHandlingConfig::StackSizes::prmDb <= POOL_STACK_SIZE, "prmDb stack exceeds the thread pool stack");
+static_assert(Update::StackSizes::updater <= POOL_STACK_SIZE, "updater stack exceeds the thread pool stack");
+static_assert(Update::StackSizes::worker <= POOL_STACK_SIZE, "worker stack exceeds the thread pool stack");
+
 // Instantiate a malloc allocator for cmdSeq buffer allocation
 Fw::MallocAllocator mallocator;
 
@@ -45,12 +66,12 @@ constexpr FwSizeType getRateGroupPeriod(const FwSizeType hz) {
     return 1000 / (hz * BASE_RATEGROUP_PERIOD_MS);
 }
 
-// The reference topology divides the incoming clock signal (1Hz) into sub-signals: 1Hz, 1/2Hz, and 1/4Hz with 0 offset
+// Indexed by Ports_RateGroups, with 0 offset.
 Svc::RateGroupDriver::DividerSet rateGroupDivisorsSet{{
-    // Array of divider objects
     {getRateGroupPeriod(50), 0},  // 50Hz = 20ms
     {getRateGroupPeriod(10), 0},  // 10Hz = 100ms
-    {getRateGroupPeriod(1), 0},   // 1Hz = 1s
+    {getRateGroupPeriod(1), 0},   // 1Hz = 1s (rateGroup1Hz)
+    {getRateGroupPeriod(1), 0},   // 1Hz = 1s (rateGroupStorage)
 }};
 
 // Rate groups may supply a context token to each of the attached children whose purpose is set by the project. The
@@ -58,6 +79,7 @@ Svc::RateGroupDriver::DividerSet rateGroupDivisorsSet{{
 U32 rateGroup50HzContext[Svc::ActiveRateGroup::CONNECTION_COUNT_MAX] = {getRateGroupPeriod(50)};
 U32 rateGroup10HzContext[Svc::ActiveRateGroup::CONNECTION_COUNT_MAX] = {getRateGroupPeriod(10)};
 U32 rateGroup1HzContext[Svc::ActiveRateGroup::CONNECTION_COUNT_MAX] = {getRateGroupPeriod(1)};
+U32 rateGroupStorageContext[Svc::ActiveRateGroup::CONNECTION_COUNT_MAX] = {getRateGroupPeriod(1)};
 
 /**
  * \brief configure/setup components in project-specific way
@@ -68,12 +90,15 @@ U32 rateGroup1HzContext[Svc::ActiveRateGroup::CONNECTION_COUNT_MAX] = {getRateGr
  */
 void configureTopology() {
     FileHandling::prmDb.configure("/prmDb.dat");
+    // Zephyr's fs_statvfs rejects a bare "/" mount point, so name a path inside the volume mounted there.
+    fsSpace.configure("/.");
     // Rate group driver needs a divisor list
     rateGroupDriver.configure(rateGroupDivisorsSet);
     // Rate groups require context arrays.
     rateGroup50Hz.configure(rateGroup50HzContext, FW_NUM_ARRAY_ELEMENTS(rateGroup50HzContext));
     rateGroup10Hz.configure(rateGroup10HzContext, FW_NUM_ARRAY_ELEMENTS(rateGroup10HzContext));
     rateGroup1Hz.configure(rateGroup1HzContext, FW_NUM_ARRAY_ELEMENTS(rateGroup1HzContext));
+    rateGroupStorage.configure(rateGroupStorageContext, FW_NUM_ARRAY_ELEMENTS(rateGroupStorageContext));
 
     gpioWatchdog.open(ledGpio, Zephyr::ZephyrGpioDriver::GpioConfiguration::OUT);
     gpioBurnwire0.open(burnwire0Gpio, Zephyr::ZephyrGpioDriver::GpioConfiguration::OUT);
