@@ -56,6 +56,7 @@ if(FPRIME_PLATFORM STREQUAL "Zephyr" OR TCSEC_HAVE_HOST_MBEDTLS)
             "${CMAKE_CURRENT_LIST_DIR}/Authenticator.cpp"
             "${CMAKE_CURRENT_LIST_DIR}/TcSecurityDeframer.cpp"
             "${CMAKE_CURRENT_LIST_DIR}/Parser.cpp"
+            "${CMAKE_CURRENT_LIST_DIR}/SequenceStore.cpp"
             "${CMAKE_CURRENT_LIST_DIR}/Validator.cpp"
         DEPENDS
             ${TCSEC_PLATFORM_DEPENDS}
