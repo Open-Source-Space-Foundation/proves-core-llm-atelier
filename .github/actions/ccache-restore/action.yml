@@ -1,0 +1,44 @@
+name: Restore compiler cache
+description: Restore this job's ccache from the newest run that saved one and point CMake at ccache. ccache must be installed. Pair with ccache-save at the end of the job.
+
+inputs:
+  name:
+    description: Cache name. Jobs that compile the same sources with the same flags can share one.
+    required: true
+  cmake-launcher:
+    description: Set CMAKE_<LANG>_COMPILER_LAUNCHER. Use "false" for Zephyr builds, which find ccache themselves.
+    required: false
+    default: "true"
+
+outputs:
+  key:
+    description: Key for ccache-save.
+    value: ${{ steps.restore.outputs.cache-primary-key }}
+  cache-hit:
+    description: '"true" when this commit already saved a cache.'
+    value: ${{ steps.restore.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ~/.cache/ccache
+        key: ccache-${{ inputs.name }}-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: |
+          ccache-${{ inputs.name }}-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Configure ccache
+      shell: bash
+      env:
+        CMAKE_LAUNCHER: ${{ inputs.cmake-launcher }}
+      run: |
+        echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
+        export CCACHE_DIR="$HOME/.cache/ccache"
+        ccache --max-size 400M
+        ccache --zero-stats
+        if [ "$CMAKE_LAUNCHER" = "true" ]; then
+          echo "CMAKE_C_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+        fi

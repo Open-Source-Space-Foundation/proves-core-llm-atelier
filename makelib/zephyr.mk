@@ -25,8 +25,9 @@ zephyr-config: fprime-venv ## Configure west
 	}
 
 .PHONY: zephyr-workspace
+# CI sets WEST_UPDATE_FLAGS="--narrow -o=--depth=1" to fetch only the pinned revisions.
 zephyr-workspace: fprime-venv ## Setup Zephyr bootloader, modules, and tools directories
-	$(WESTX) update; \
+	$(WESTX) update $(WEST_UPDATE_FLAGS)
 
 
 .PHONY: clean-zephyr-workspace
