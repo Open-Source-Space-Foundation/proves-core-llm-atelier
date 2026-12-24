@@ -786,6 +786,9 @@ def _enter_low_battery_from_live_voltage(fprime_test_api: IntegrationTestAPI):
     assert 1.0 < voltage < 9.0, (
         f"AutoSafeModeEntry should carry the live INA219 voltage, got {voltage}"
     )
+    # EnteringSafeMode follows AutoSafeModeEntry by about 1 ms and can arrive in a later
+    # downlink read, so wait for it before a caller clears histories
+    fprime_test_api.assert_event(f"{component}.EnteringSafeMode", timeout=5)
 
 
 def _leave_low_battery_from_live_voltage(fprime_test_api: IntegrationTestAPI):
@@ -820,7 +823,7 @@ def test_safe_13_command_loss_keeps_low_battery_reason(
     """
     _enter_low_battery_from_live_voltage(fprime_test_api)
 
-    fprime_test_api.clear_histories()  # the entry above logged its own EnteringSafeMode
+    fprime_test_api.clear_histories()
     _trigger_param(
         fprime_test_api, "COMM_LOSS_TIME", json.dumps({"seconds": 3, "useconds": 0})
     )
