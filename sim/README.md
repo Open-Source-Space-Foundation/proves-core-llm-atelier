@@ -157,6 +157,12 @@ echo 'voltage 8.5' > /tmp/sitl/ina219_sys.txt    # and leaves it once the voltag
 printf 'gyro 0.5 0 0\n' > /tmp/sitl/lsm6dso.txt   # tumbling at 0.5 rad/s about X
 ```
 
+A `fetch-error` line makes every sample fetch fail with `-EIO`, as an I2C NACK does, and keeps the last reading, as the LIS2MDL driver does. The LSM6DSO driver leaves garbage instead, so a channel read after a failed fetch is never valid. Remove the line or the file to end the fault.
+
+```sh
+echo fetch-error > /tmp/sitl/lis2mdl.txt          # ImuManager reports MagneticFieldReadFailed
+```
+
 A shell redirect truncates the file before it writes, so a sample can land in between. To change several quantities at once without that window, write a temporary file and rename it over the real one, as in `printf 'voltage 6.0\ncurrent 0.05\n' > /tmp/sitl/.ina219_sys && mv /tmp/sitl/.ina219_sys /tmp/sitl/ina219_sys.txt`.
 
 ## Known differences from flight
