@@ -149,8 +149,8 @@ void ModeManagerTester ::testExitSafeModeCommand() {
     ASSERT_EVENTS_SIZE(1);
     ASSERT_EVENTS_ExitingSafeMode_SIZE(1);
 
-    // All 8 load switches are commanded back on and NORMAL is broadcast
-    ASSERT_from_loadSwitchTurnOn_SIZE(8);
+    // The 6 face switches are commanded back on and NORMAL is broadcast
+    ASSERT_from_loadSwitchTurnOn_SIZE(6);
     ASSERT_from_loadSwitchTurnOff_SIZE(0);
     ASSERT_from_modeChanged_SIZE(1);
     ASSERT_from_modeChanged(0, Components::SystemMode::NORMAL);
@@ -350,7 +350,7 @@ void ModeManagerTester ::testVoltageRecoveryThresholdBoundary() {
     ASSERT_EVENTS_SIZE(1);
     ASSERT_EVENTS_AutoSafeModeExit_SIZE(1);
     ASSERT_EVENTS_AutoSafeModeExit(0, 8.0625f);
-    ASSERT_from_loadSwitchTurnOn_SIZE(8);
+    ASSERT_from_loadSwitchTurnOn_SIZE(6);
     ASSERT_from_loadSwitchTurnOff_SIZE(0);
     ASSERT_from_modeChanged_SIZE(1);
     ASSERT_from_modeChanged(0, Components::SystemMode::NORMAL);
@@ -676,9 +676,9 @@ void ModeManagerTester ::testRestoreUnintendedReboot() {
     ASSERT_EVENTS_StatePersistenceFailure_SIZE(0);
     ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::SAFE_MODE);
 
-    // NORMAL is restored first (switches on), then the fault entry turns the
-    // non-critical switches off and broadcasts the change
-    ASSERT_from_loadSwitchTurnOn_SIZE(8);
+    // The faces are never switched on: the fault entry only turns the
+    // switches off and broadcasts the change
+    ASSERT_from_loadSwitchTurnOn_SIZE(0);
     ASSERT_from_loadSwitchTurnOff_SIZE(8);
     ASSERT_from_modeChanged_SIZE(1);
     ASSERT_from_modeChanged(0, Components::SystemMode::SAFE_MODE);
@@ -712,7 +712,7 @@ void ModeManagerTester ::testRestoreCleanShutdown() {
     // Quiet boot: no fault detection, no warnings
     ASSERT_EVENTS_SIZE(0);
     ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
-    ASSERT_from_loadSwitchTurnOn_SIZE(8);
+    ASSERT_from_loadSwitchTurnOn_SIZE(6);
     ASSERT_from_loadSwitchTurnOff_SIZE(0);
     ASSERT_from_modeChanged_SIZE(0);
 
@@ -737,7 +737,7 @@ void ModeManagerTester ::testRestoreNoStateFile() {
     // Defaults, quietly: DOESNT_EXIST is expected and logs no warning
     ASSERT_EVENTS_SIZE(0);
     ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
-    ASSERT_from_loadSwitchTurnOn_SIZE(8);
+    ASSERT_from_loadSwitchTurnOn_SIZE(6);
     ASSERT_from_loadSwitchTurnOff_SIZE(0);
     ASSERT_from_modeChanged_SIZE(0);
 
@@ -787,7 +787,7 @@ void ModeManagerTester ::testRestoreShortStateFile() {
     ASSERT_EVENTS_StatePersistenceFailure(0, "load-read", 0);
     ASSERT_EVENTS_UnintendedRebootDetected_SIZE(0);
     ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
-    ASSERT_from_loadSwitchTurnOn_SIZE(8);
+    ASSERT_from_loadSwitchTurnOn_SIZE(6);
     ASSERT_from_loadSwitchTurnOff_SIZE(0);
 
     this->clearHistory();
@@ -808,7 +808,7 @@ void ModeManagerTester ::testRestoreCorruptModeValue() {
     ASSERT_EVENTS_StatePersistenceFailure(0, "load-corrupt", 7);
     ASSERT_EVENTS_UnintendedRebootDetected_SIZE(0);
     ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
-    ASSERT_from_loadSwitchTurnOn_SIZE(8);
+    ASSERT_from_loadSwitchTurnOn_SIZE(6);
     ASSERT_from_loadSwitchTurnOff_SIZE(0);
 
     this->clearHistory();
@@ -828,7 +828,7 @@ void ModeManagerTester ::testRestoreCorruptReasonValue() {
     ASSERT_EVENTS_StatePersistenceFailure_SIZE(1);
     ASSERT_EVENTS_StatePersistenceFailure(0, "load-corrupt-reason", 7);
     ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
-    ASSERT_from_loadSwitchTurnOn_SIZE(8);
+    ASSERT_from_loadSwitchTurnOn_SIZE(6);
     ASSERT_from_loadSwitchTurnOff_SIZE(0);
 
     this->clearHistory();

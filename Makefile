@@ -164,8 +164,9 @@ sim-ops-day: uv ## Run the ops-day scenario against a sim that sim/run-sil.sh $(
 
 OPS_CONTRACT_DICTIONARY ?= build-artifacts/zephyr/fprime-zephyr-deployment/dict/ReferenceDeploymentTopologyDictionary.json
 .PHONY: ops-contract-check
-ops-contract-check: uv ## Check the built dictionary against the ops contract (ops-contract/README.md)
+ops-contract-check: uv ## Check the built dictionary against the ops contract (ops-contract/README.md) and the sequences' event filters
 	@$(UV_RUN) python tools/ops_contract.py $(OPS_CONTRACT_DICTIONARY) ops-contract/manifest.json
+	@$(UV_RUN) python tools/check_sequence_event_ids.py $(OPS_CONTRACT_DICTIONARY) sequences/*.seq
 
 .PHONY: ops-contract
 ops-contract: uv ## Regenerate ops-contract/manifest.json from the built dictionary
