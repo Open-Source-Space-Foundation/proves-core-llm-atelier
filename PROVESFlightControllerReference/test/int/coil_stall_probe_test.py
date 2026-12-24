@@ -28,6 +28,7 @@ modeManager = "ReferenceDeployment.modeManager"
 detumbleManager = "ReferenceDeployment.detumbleManager"
 telemetryDelay = "ReferenceDeployment.telemetryDelay"
 BEACON_PACKET_ID = 1
+DETUMBLE_PACKET_ID = 15
 HEALTH_PACKET_ID = 2
 HEALTH_WARNINGS_PACKET_ID = 3
 # Rate group counters, which change only on a new maximum or a slip.
@@ -41,25 +42,24 @@ WATCHED = [
 # Components that rateGroup1Hz runs; their newest channel time is the liveness signal.
 ONE_HZ_COMPONENTS = ("powerMonitor.", "modeManager.", "thermalManager.", "adcs.")
 HOLD_SECONDS = 30
-WATCH_AFTER_SECONDS = 20
-FROZEN_SAMPLES = 3
+WATCH_AFTER_SECONDS = 50
 SAMPLE_PERIOD_S = 2
 
 
 def _sample(fprime_test_api: IntegrationTestAPI) -> dict:
-    """Newest value of each watched counter, and the newest flight time of any
-    channel written by a 1 Hz component."""
+    """How much telemetry has arrived so far, and the watched counters' newest values.
+
+    tlmSend.Run is driven from rateGroup1Hz through telemetryDelay, so a packet
+    asked for with SEND_PKT only comes down if the 1 Hz group is still cycling.
+    The count of telemetry updates in the history growing is the liveness signal.
+    """
     newest = {}
-    one_hz_time = None
-    for update in fprime_test_api.telemetry_history.retrieve():
+    updates = fprime_test_api.telemetry_history.retrieve()
+    for update in updates:
         name = update.template.get_full_name()
         if name in WATCHED:
             newest[name.split("ReferenceDeployment.")[-1]] = str(update.get_val())
-        if any(part in name for part in ONE_HZ_COMPONENTS):
-            stamp = update.get_time()
-            if one_hz_time is None or stamp > one_hz_time:
-                one_hz_time = stamp
-    newest["one_hz_newest"] = str(one_hz_time)
+    newest["tlm_updates"] = len(updates)
     return newest
 
 
@@ -72,24 +72,33 @@ def _safe(fprime_test_api: IntegrationTestAPI, command: str, args=None) -> bool:
         return False
 
 
-def _watch(fprime_test_api: IntegrationTestAPI, label: str, seconds: int) -> bool:
-    """Sample every 2 s. Returns True when the 1 Hz channel time froze."""
+def _watch(fprime_test_api: IntegrationTestAPI, label: str, seconds: int) -> list:
+    """Sample every 2 s; returns the telemetry update count at each sample."""
     api = fprime_test_api
     started = time.monotonic()
-    times = []
+    counts = []
+    packets = (DETUMBLE_PACKET_ID, BEACON_PACKET_ID, HEALTH_PACKET_ID)
     while time.monotonic() - started < seconds:
         elapsed = round(time.monotonic() - started)
-        for packet in (BEACON_PACKET_ID, HEALTH_PACKET_ID, HEALTH_WARNINGS_PACKET_ID):
-            api.send_command("CdhCore.tlmSend.SEND_PKT", [packet, "REALTIME"])
+        # One packet per sample, as detumble_manager_test does, so no command burst.
+        api.send_command(
+            "CdhCore.tlmSend.SEND_PKT",
+            [packets[len(counts) % len(packets)], "REALTIME"],
+        )
+        time.sleep(1.0)
         replied = _safe(api, f"{modeManager}.GET_CURRENT_MODE")
         sample = _sample(api)
-        times.append(sample["one_hz_newest"])
+        counts.append(sample["tlm_updates"])
         print(f"PROBE {label} t={elapsed:>2}s command_reply={replied} {sample}")
-        if len(times) > FROZEN_SAMPLES and len(set(times[-FROZEN_SAMPLES - 1 :])) == 1:
-            print(f"PROBE {label}: 1 Hz telemetry FROZE at t={elapsed}s")
-            return True
-        time.sleep(SAMPLE_PERIOD_S)
-    return False
+        time.sleep(max(0.0, SAMPLE_PERIOD_S - 1.0))
+    grew = counts[-1] - counts[0] if counts else 0
+    print(f"PROBE {label}: telemetry updates grew by {grew} over {len(counts)} samples")
+    return counts
+
+
+def _stalled(counts: list) -> bool:
+    """True when no telemetry arrived over the last four samples."""
+    return len(counts) >= 4 and counts[-1] == counts[-4]
 
 
 @pytest.fixture(autouse=True)
@@ -107,16 +116,23 @@ def face0_on_then_everything_off(fprime_test_api: IntegrationTestAPI, start_gds)
 
 
 def test_01_direct_coil_hold(fprime_test_api: IntegrationTestAPI, start_gds):
-    """Detumble DISABLED: hold the face 0 coil at 127 for up to 30 s."""
+    """Detumble DISABLED: hold the face 0 coil at 127 for 30 s, then watch 50 s
+    so that a watchdog reset (about 47 s after a stall) lands inside the test."""
     api = fprime_test_api
-    assert not _watch(api, "baseline", 10), "1 Hz telemetry frozen before any coil"
+    baseline = _watch(api, "baseline", 12)
     proves_send_and_assert_command(api, f"{drv2605Manager}.START", ["127"])
     try:
-        frozen = _watch(api, "hold", HOLD_SECONDS)
+        hold = _watch(api, "hold", HOLD_SECONDS)
     finally:
         _safe(api, f"{drv2605Manager}.STOP")
-    frozen = _watch(api, "after-stop", WATCH_AFTER_SECONDS) or frozen
-    assert not frozen, "rateGroup1Hz stalled while the coil was held by direct command"
+    after = _watch(api, "after-stop", WATCH_AFTER_SECONDS)
+    assert baseline[-1] > baseline[0], (
+        "no telemetry in the baseline: probe cannot judge"
+    )
+    assert not _stalled(hold), (
+        "telemetry stopped while the coil was held by direct command"
+    )
+    assert not _stalled(after), "telemetry stopped after the direct coil hold"
 
 
 def test_02_detumble_auto_hold(fprime_test_api: IntegrationTestAPI, start_gds):
@@ -132,9 +148,10 @@ def test_02_detumble_auto_hold(fprime_test_api: IntegrationTestAPI, start_gds):
         proves_send_and_assert_command(
             api, f"{detumbleManager}.{name}_PRM_SET", [value]
         )
+    baseline = _watch(api, "baseline", 12)
     proves_send_and_assert_command(api, f"{detumbleManager}.SET_MODE", ["AUTO"])
     try:
-        frozen = _watch(api, "auto", HOLD_SECONDS)
+        hold = _watch(api, "auto", HOLD_SECONDS)
     finally:
         _safe(api, f"{detumbleManager}.SET_MODE", ["DISABLED"])
         for name, value in (
@@ -145,5 +162,9 @@ def test_02_detumble_auto_hold(fprime_test_api: IntegrationTestAPI, start_gds):
             ("COOLDOWN_DURATION", '{"seconds": 0, "useconds": 20000}'),
         ):
             _safe(api, f"{detumbleManager}.{name}_PRM_SET", [value])
-    frozen = _watch(api, "after-auto", WATCH_AFTER_SECONDS) or frozen
-    assert not frozen, "rateGroup1Hz stalled during a detumble AUTO pulse"
+    after = _watch(api, "after-auto", WATCH_AFTER_SECONDS)
+    assert baseline[-1] > baseline[0], (
+        "no telemetry in the baseline: probe cannot judge"
+    )
+    assert not _stalled(hold), "telemetry stopped during a detumble AUTO pulse"
+    assert not _stalled(after), "telemetry stopped after the detumble AUTO pulse"
