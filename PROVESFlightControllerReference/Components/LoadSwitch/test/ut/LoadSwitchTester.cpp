@@ -105,7 +105,7 @@ void LoadSwitchTester ::testFailedReadFailsGetIsOn() {
 Drv::GpioStatus LoadSwitchTester ::from_gpioGet_handler(FwIndexType portNum, Fw::Logic& state) {
     this->pushFromPortEntry_gpioGet(state);
     if (this->m_readStatus == Drv::GpioStatus::OP_OK) {
-        state = this->m_misreadLow ? Fw::Logic::LOW : this->m_pin;
+        state = this->m_misreadLow ? Fw::Logic(Fw::Logic::LOW) : this->m_pin;
     }
     return this->m_readStatus;
 }
