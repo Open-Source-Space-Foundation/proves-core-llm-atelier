@@ -51,7 +51,11 @@ def _inject(api: IntegrationTestAPI, kind: str) -> int:
     """
     api.clear_histories()
     api.send_command(f"{reset_manager}.INJECT_FAULT", [kind])
-    if api.await_event(f"{reset_manager}.FaultInjectionDisabled", start=0, timeout=2):
+    # native_sim always builds fault injection in. Do not wait there: the fault usually reboots before its own
+    # events downlink, and a fast sim runs minutes of flight time per wall second of waiting.
+    if not ON_SIM and api.await_event(
+        f"{reset_manager}.FaultInjectionDisabled", start=0, timeout=2
+    ):
         pytest.skip("image built without CONFIG_PROVES_FAULT_INJECTION (flight build)")
     return 0
 
