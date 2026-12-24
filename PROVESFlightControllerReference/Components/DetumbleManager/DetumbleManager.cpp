@@ -5,6 +5,7 @@
 
 #include "PROVESFlightControllerReference/Components/DetumbleManager/DetumbleManager.hpp"
 
+#include <algorithm>
 #include <cerrno>
 
 namespace Components {
@@ -55,13 +56,15 @@ void DetumbleManager ::run_handler(FwIndexType portNum, U32 context) {
     // Telemeter state
     this->tlmWrite_State(this->m_state);
 
-    // If detumble is disabled, ensure magnetorquers are off and exit early
+    // DISABLED keeps every coil off and holds a fresh cycle for the next enable
     if (this->m_mode == DetumbleMode::DISABLED) {
-        if (this->m_state != DetumbleState::COOLDOWN) {
-            this->stopMagnetorquers();
-            this->m_state = DetumbleState::COOLDOWN;  // Reset state to COOLDOWN when re-enabled
-        }
+        this->resetCycle();
         return;
+    }
+
+    // Outside a torque pulse every coil is off; this retries any stop that failed
+    if (this->m_state != DetumbleState::ACTUATING_BDOT && this->m_state != DetumbleState::ACTUATING_HYSTERESIS) {
+        this->stopMagnetorquers();
     }
 
     switch (this->m_state) {
@@ -75,10 +78,8 @@ void DetumbleManager ::run_handler(FwIndexType portNum, U32 context) {
             this->stateSensingMagneticFieldActions();
             return;
         case DetumbleState::ACTUATING_BDOT:
-            this->stateActuatingBDotActions();
-            return;
         case DetumbleState::ACTUATING_HYSTERESIS:
-            this->stateActuatingHysteresisActions();
+            this->stateActuatingActions();
             return;
     }
 }
@@ -175,44 +176,101 @@ void DetumbleManager ::configure() {
 //  Private helper methods
 // ----------------------------------------------------------------------
 
-void DetumbleManager ::startMagnetorquers(I8 x_plus_drive_level,
-                                          I8 x_minus_drive_level,
-                                          I8 y_plus_drive_level,
-                                          I8 y_minus_drive_level,
-                                          I8 z_minus_drive_level) {
-    if (isConnected_xPlusStart_OutputPort(0)) {
-        this->xPlusStart_out(0, x_plus_drive_level);
+Fw::Success DetumbleManager ::startCoil(MagnetorquerCoil::T coil, I8 drive_level) {
+    switch (coil) {
+        case MagnetorquerCoil::X_PLUS:
+            return this->isConnected_xPlusStart_OutputPort(0) ? this->xPlusStart_out(0, drive_level)
+                                                              : Fw::Success(Fw::Success::SUCCESS);
+        case MagnetorquerCoil::X_MINUS:
+            return this->isConnected_xMinusStart_OutputPort(0) ? this->xMinusStart_out(0, drive_level)
+                                                               : Fw::Success(Fw::Success::SUCCESS);
+        case MagnetorquerCoil::Y_PLUS:
+            return this->isConnected_yPlusStart_OutputPort(0) ? this->yPlusStart_out(0, drive_level)
+                                                              : Fw::Success(Fw::Success::SUCCESS);
+        case MagnetorquerCoil::Y_MINUS:
+            return this->isConnected_yMinusStart_OutputPort(0) ? this->yMinusStart_out(0, drive_level)
+                                                               : Fw::Success(Fw::Success::SUCCESS);
+        case MagnetorquerCoil::Z_MINUS:
+            return this->isConnected_zMinusStart_OutputPort(0) ? this->zMinusStart_out(0, drive_level)
+                                                               : Fw::Success(Fw::Success::SUCCESS);
+        default:
+            FW_ASSERT(0, static_cast<FwAssertArgType>(coil));
+            return Fw::Success::FAILURE;
     }
-    if (isConnected_xMinusStart_OutputPort(0)) {
-        this->xMinusStart_out(0, x_minus_drive_level);
+}
+
+Fw::Success DetumbleManager ::stopCoil(MagnetorquerCoil::T coil) {
+    switch (coil) {
+        case MagnetorquerCoil::X_PLUS:
+            return this->isConnected_xPlusStop_OutputPort(0) ? this->xPlusStop_out(0)
+                                                             : Fw::Success(Fw::Success::SUCCESS);
+        case MagnetorquerCoil::X_MINUS:
+            return this->isConnected_xMinusStop_OutputPort(0) ? this->xMinusStop_out(0)
+                                                              : Fw::Success(Fw::Success::SUCCESS);
+        case MagnetorquerCoil::Y_PLUS:
+            return this->isConnected_yPlusStop_OutputPort(0) ? this->yPlusStop_out(0)
+                                                             : Fw::Success(Fw::Success::SUCCESS);
+        case MagnetorquerCoil::Y_MINUS:
+            return this->isConnected_yMinusStop_OutputPort(0) ? this->yMinusStop_out(0)
+                                                              : Fw::Success(Fw::Success::SUCCESS);
+        case MagnetorquerCoil::Z_MINUS:
+            return this->isConnected_zMinusStop_OutputPort(0) ? this->zMinusStop_out(0)
+                                                              : Fw::Success(Fw::Success::SUCCESS);
+        default:
+            FW_ASSERT(0, static_cast<FwAssertArgType>(coil));
+            return Fw::Success::FAILURE;
     }
-    if (isConnected_yPlusStart_OutputPort(0)) {
-        this->yPlusStart_out(0, y_plus_drive_level);
+}
+
+void DetumbleManager ::startMagnetorquers(const DriveLevels& drive_levels) {
+    bool all_started = true;
+    for (FwIndexType i = 0; i < MagnetorquerCoil::NUM_CONSTANTS; i++) {
+        const MagnetorquerCoil::T coil = static_cast<MagnetorquerCoil::T>(i);
+        const bool started = this->startCoil(coil, drive_levels[i]) == Fw::Success::SUCCESS;
+        if (!started) {
+            this->log_WARNING_LO_MagnetorquerStartFailed(coil);
+            all_started = false;
+        }
+        // A failed write leaves the coil in an unknown state, so it is stopped like a driven one
+        this->m_coil_energized[i] = this->m_coil_energized[i] || !started || drive_levels[i] != 0;
     }
-    if (isConnected_yMinusStart_OutputPort(0)) {
-        this->yMinusStart_out(0, y_minus_drive_level);
-    }
-    if (isConnected_zMinusStart_OutputPort(0)) {
-        this->zMinusStart_out(0, z_minus_drive_level);
+    if (all_started) {
+        this->log_WARNING_LO_MagnetorquerStartFailed_ThrottleClear();
     }
 }
 
 void DetumbleManager ::stopMagnetorquers() {
-    if (isConnected_xPlusStop_OutputPort(0)) {
-        this->xPlusStop_out(0);
+    for (FwIndexType i = 0; i < MagnetorquerCoil::NUM_CONSTANTS; i++) {
+        if (!this->m_coil_energized[i]) {
+            continue;
+        }
+        const MagnetorquerCoil::T coil = static_cast<MagnetorquerCoil::T>(i);
+        if (this->stopCoil(coil) == Fw::Success::SUCCESS) {
+            this->m_coil_energized[i] = false;
+            this->m_coil_stop_failing[i] = false;
+        } else if (!this->m_coil_stop_failing[i]) {
+            // Reported once per coil when its stops start failing, not on every retry
+            this->m_coil_stop_failing[i] = true;
+            this->log_WARNING_HI_MagnetorquerStopFailed(coil);
+        }
     }
-    if (isConnected_xMinusStop_OutputPort(0)) {
-        this->xMinusStop_out(0);
+}
+
+bool DetumbleManager ::anyCoilEnergized() const {
+    for (const bool energized : this->m_coil_energized) {
+        if (energized) {
+            return true;
+        }
     }
-    if (isConnected_yPlusStop_OutputPort(0)) {
-        this->yPlusStop_out(0);
-    }
-    if (isConnected_yMinusStop_OutputPort(0)) {
-        this->yMinusStop_out(0);
-    }
-    if (isConnected_zMinusStop_OutputPort(0)) {
-        this->zMinusStop_out(0);
-    }
+    return false;
+}
+
+void DetumbleManager ::resetCycle() {
+    this->stopMagnetorquers();
+    this->m_bdot.emptySampleSet();
+    this->m_torque_start_time = Fw::ZERO_TIME;
+    this->m_cooldown_start_time = Fw::ZERO_TIME;
+    this->m_state = DetumbleState::COOLDOWN;
 }
 
 void DetumbleManager ::parameterUpdated(FwPrmIdType id) {
@@ -514,8 +572,9 @@ void DetumbleManager ::stateCooldownActions() {
     Fw::TimeInterval required_cooldown_duration(cooldown_duration_param.get_seconds(),
                                                 cooldown_duration_param.get_useconds());
 
-    // Check if cooldown duration has elapsed and exit COOLDOWN state
-    if (Fw::TimeInterval::compare(cooldown_duration, required_cooldown_duration) == Fw::TimeInterval::GT) {
+    // Exit COOLDOWN once the duration has elapsed and every coil is off, so no coil corrupts the next readings
+    if (Fw::TimeInterval::compare(cooldown_duration, required_cooldown_duration) == Fw::TimeInterval::GT &&
+        !this->anyCoilEnergized()) {
         this->stateExitCooldownActions();
     }
 }
@@ -582,12 +641,42 @@ void DetumbleManager ::stateExitSensingAngularVelocityActions(F64 angular_veloci
             this->log_ACTIVITY_LO_DetumbleCompleted(angular_velocity_magnitude_deg_sec);
             this->log_ACTIVITY_LO_DetumbleStarted_ThrottleClear();
             return;
-        case DetumbleStrategy::BDOT:
+        case DetumbleStrategy::BDOT: {
+            // The magnetometer output period is the shortest spacing at which a read returns a new sample
+            Fw::Success condition;
+            const Fw::TimeIntervalValue sampling_period = this->magneticFieldSamplingPeriodGet_out(0, condition);
+            if (condition != Fw::Success::SUCCESS) {
+                this->log_WARNING_LO_MagneticFieldSamplingPeriodRetrievalFailed();
+                return;
+            }
+            this->log_WARNING_LO_MagneticFieldSamplingPeriodRetrievalFailed_ThrottleClear();
+            Fw::ParamValid isValid;
+            this->m_bdot.configure(this->paramGet_GAIN(isValid),
+                                   std::chrono::seconds(sampling_period.get_seconds()) +
+                                       std::chrono::microseconds(sampling_period.get_useconds()));
+            this->m_bdot.emptySampleSet();
             this->m_state = DetumbleState::SENSING_MAGNETIC_FIELD;
             break;
-        case DetumbleStrategy::HYSTERESIS:
-            this->m_state = DetumbleState::ACTUATING_HYSTERESIS;
+        }
+        case DetumbleStrategy::HYSTERESIS: {
+            Fw::ParamValid isValid;
+            DriveLevels drive_levels{};
+            switch (this->paramGet_HYSTERESIS_AXIS(isValid)) {
+                case HysteresisAxis::X_AXIS:
+                    drive_levels[MagnetorquerCoil::X_PLUS] = 127;
+                    drive_levels[MagnetorquerCoil::X_MINUS] = -127;
+                    break;
+                case HysteresisAxis::Y_AXIS:
+                    drive_levels[MagnetorquerCoil::Y_PLUS] = 127;
+                    drive_levels[MagnetorquerCoil::Y_MINUS] = -127;
+                    break;
+                case HysteresisAxis::Z_AXIS:
+                    drive_levels[MagnetorquerCoil::Z_MINUS] = -127;
+                    break;
+            }
+            this->beginTorque(drive_levels, DetumbleState::ACTUATING_HYSTERESIS);
             break;
+        }
     }
 
     // Telemeter detumble start
@@ -601,121 +690,59 @@ void DetumbleManager ::stateSensingMagneticFieldActions() {
     // Get magnetic field
     Drv::MagneticField magnetic_field = this->magneticFieldGet_out(0, condition);
     if (condition != Fw::Success::SUCCESS) {
+        // A missing read would leave the set unevenly spaced, which the derivative stencil cannot use
         this->log_WARNING_LO_MagneticFieldRetrievalFailed();
+        this->m_bdot.emptySampleSet();
         return;
     }
     this->log_WARNING_LO_MagneticFieldRetrievalFailed_ThrottleClear();
 
-    // Add magnetic field sample to B-Dot controller
-    std::chrono::microseconds sample_time(magnetic_field.get_timestamp().get_seconds() * 1000000 +
-                                          magnetic_field.get_timestamp().get_useconds());
+    // Add magnetic field sample to B-Dot controller. 64-bit microseconds, so no uptime or epoch time wraps.
+    const Fw::TimeValue& timestamp = magnetic_field.get_timestamp();
+    const std::chrono::microseconds sample_time =
+        std::chrono::seconds(timestamp.get_seconds()) + std::chrono::microseconds(timestamp.get_useconds());
     std::array<double, 3> magnetic_field_array = {magnetic_field.get_x(), magnetic_field.get_y(),
                                                   magnetic_field.get_z()};
     this->m_bdot.addSample(magnetic_field_array, sample_time);
 
-    if (this->m_bdot.samplingComplete()) {
-        // Sampling complete, transition to ACTUATING_BDOT state
-        this->m_state = DetumbleState::ACTUATING_BDOT;
-    }
-}
-
-void DetumbleManager ::stateActuatingBDotActions() {
-    // Enter ACTUATING_BDOT state
-    this->stateEnterActuatingBDotActions();
-
-    // Get magnetic moment
-    std::array<double, 3> magnetic_moment = this->m_bdot.getMagneticMoment();
-
-    // Perform torqueing action
-    this->startMagnetorquers(this->m_x_plus_magnetorquer.magneticMomentToCurrent(magnetic_moment[0]),
-                             this->m_x_minus_magnetorquer.magneticMomentToCurrent(magnetic_moment[0]),
-                             this->m_y_plus_magnetorquer.magneticMomentToCurrent(magnetic_moment[1]),
-                             this->m_y_minus_magnetorquer.magneticMomentToCurrent(magnetic_moment[1]),
-                             this->m_z_minus_magnetorquer.magneticMomentToCurrent(magnetic_moment[2]));
-
-    // Exit ACTUATING_BDOT state
-    this->stateExitActuatingBDotActions();
-}
-
-void DetumbleManager ::stateEnterActuatingBDotActions() {
-    Fw::Success condition;
-    Fw::ParamValid isValid;
-
-    // Only perform actions on first call after state transition
-    if (this->m_torque_start_time != Fw::ZERO_TIME) {
+    if (!this->m_bdot.samplingComplete()) {
         return;
     }
 
-    // Get gain parameter
-    F64 gain = this->paramGet_GAIN(isValid);
+    const std::chrono::microseconds::rep spacing = this->m_bdot.getSampleSpacing().count();
+    const U32 spacing_us = static_cast<U32>(std::min<std::chrono::microseconds::rep>(spacing, 0xFFFFFFFF));
+    this->tlmWrite_TimeBetweenMagneticFieldReadings(Fw::TimeIntervalValue(spacing_us / 1000000, spacing_us % 1000000));
 
-    // Get magnetometer sampling period
-    Fw::TimeIntervalValue sampling_period = this->magneticFieldSamplingPeriodGet_out(0, condition);
-    if (condition != Fw::Success::SUCCESS) {
-        this->log_WARNING_LO_MagneticFieldSamplingPeriodRetrievalFailed();
-        return;
-    }
-    this->log_WARNING_LO_MagneticFieldSamplingPeriodRetrievalFailed_ThrottleClear();
-    std::chrono::microseconds sampling_period_us(sampling_period.get_useconds());
-
-    // Configure B-Dot controller
-    this->m_bdot.configure(gain, sampling_period_us);
-
-    // Record torque start time
-    this->m_torque_start_time = this->getTime();
-}
-
-void DetumbleManager ::stateExitActuatingBDotActions() {
-    Fw::ParamValid isValid;
-
-    // Get torque duration from parameter
-    Fw::TimeIntervalValue torque_duration_param = this->paramGet_TORQUE_DURATION(isValid);
-
-    // Calculate elapsed torquing duration
-    Fw::Time current_time = this->getTime();
-    Fw::TimeInterval torque_duration = Fw::TimeInterval(this->m_torque_start_time, current_time);
-    Fw::TimeInterval required_torque_duration(torque_duration_param.get_seconds(),
-                                              torque_duration_param.get_useconds());
-
-    // Check if torquing duration has elapsed
-    if (Fw::TimeInterval::compare(torque_duration, required_torque_duration) != Fw::TimeInterval::GT) {
-        // Torque duration not yet elapsed, remain in ACTUATING_BDOT state
-        return;
-    }
-
-    // Empty B-Dot sample set for next detumble cycle
+    const std::array<double, 3> magnetic_moment = this->m_bdot.getMagneticMoment();
+    DriveLevels drive_levels{};
+    drive_levels[MagnetorquerCoil::X_PLUS] = this->m_x_plus_magnetorquer.magneticMomentToCurrent(magnetic_moment[0]);
+    drive_levels[MagnetorquerCoil::X_MINUS] = this->m_x_minus_magnetorquer.magneticMomentToCurrent(magnetic_moment[0]);
+    drive_levels[MagnetorquerCoil::Y_PLUS] = this->m_y_plus_magnetorquer.magneticMomentToCurrent(magnetic_moment[1]);
+    drive_levels[MagnetorquerCoil::Y_MINUS] = this->m_y_minus_magnetorquer.magneticMomentToCurrent(magnetic_moment[1]);
+    drive_levels[MagnetorquerCoil::Z_MINUS] = this->m_z_minus_magnetorquer.magneticMomentToCurrent(magnetic_moment[2]);
     this->m_bdot.emptySampleSet();
-
-    // Turn off magnetorquers
-    this->stopMagnetorquers();
-
-    // Reset torque start time
-    this->m_torque_start_time = Fw::ZERO_TIME;
-
-    // Transition to COOLDOWN state
-    this->m_state = DetumbleState::COOLDOWN;
+    this->beginTorque(drive_levels, DetumbleState::ACTUATING_BDOT);
 }
 
-void DetumbleManager ::stateActuatingHysteresisActions() {
+void DetumbleManager ::beginTorque(const DriveLevels& drive_levels, DetumbleState::T actuating_state) {
+    // The drive levels go out once; the DRV2605s hold them until stopped
+    this->startMagnetorquers(drive_levels);
+    this->m_torque_start_time = this->getTime();
+    this->m_state = actuating_state;
+}
+
+void DetumbleManager ::stateActuatingActions() {
     Fw::ParamValid isValid;
-
-    // Get axis parameter
-    HysteresisAxis axis = this->paramGet_HYSTERESIS_AXIS(isValid);
-
-    // Perform torqueing action
-    switch (axis) {
-        case HysteresisAxis::X_AXIS:
-            this->startMagnetorquers(127, -127, 0, 0, 0);
-            break;
-        case HysteresisAxis::Y_AXIS:
-            this->startMagnetorquers(0, 0, 127, -127, 0);
-            break;
-        case HysteresisAxis::Z_AXIS:
-            this->startMagnetorquers(0, 0, 0, 0, -127);
-            break;
+    const Fw::TimeIntervalValue torque_duration_param = this->paramGet_TORQUE_DURATION(isValid);
+    const Fw::TimeInterval torque_duration(this->m_torque_start_time, this->getTime());
+    const Fw::TimeInterval required_torque_duration(torque_duration_param.get_seconds(),
+                                                    torque_duration_param.get_useconds());
+    if (Fw::TimeInterval::compare(torque_duration, required_torque_duration) != Fw::TimeInterval::GT) {
+        return;
     }
 
-    // Transition to COOLDOWN state
+    this->stopMagnetorquers();
+    this->m_torque_start_time = Fw::ZERO_TIME;
     this->m_state = DetumbleState::COOLDOWN;
 }
 

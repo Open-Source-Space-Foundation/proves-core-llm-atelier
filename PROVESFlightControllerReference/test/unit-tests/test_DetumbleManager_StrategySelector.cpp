@@ -88,3 +88,21 @@ TEST(StrategySelectorTest, BoundaryConditions) {
     // 5.0 >= 5.0
     EXPECT_EQ(selector.fromAngularVelocityMagnitude(5.0), StrategySelector::BDOT);
 }
+
+// DetumbleManager reconfigures the selector on every sensing tick. Reconfiguring must keep the
+// deadband state, or the satellite restarts detumbling as soon as it rises above the lower threshold.
+TEST(StrategySelectorTest, DeadbandHoldsAcrossReconfigure) {
+    StrategySelector selector;
+    // Flight defaults: Max=720, Upper=8, Lower=5
+    selector.configure(720.0, 8.0, 5.0);
+    EXPECT_EQ(selector.fromAngularVelocityMagnitude(4.0), StrategySelector::IDLE);
+
+    selector.configure(720.0, 8.0, 5.0);
+    EXPECT_EQ(selector.fromAngularVelocityMagnitude(6.0), StrategySelector::IDLE);
+
+    selector.configure(720.0, 8.0, 5.0);
+    EXPECT_EQ(selector.fromAngularVelocityMagnitude(8.0), StrategySelector::BDOT);
+
+    selector.configure(720.0, 8.0, 5.0);
+    EXPECT_EQ(selector.fromAngularVelocityMagnitude(6.0), StrategySelector::BDOT);
+}
