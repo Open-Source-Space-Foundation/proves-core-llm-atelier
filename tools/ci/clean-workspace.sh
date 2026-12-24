@@ -2,11 +2,13 @@
 # Clean a self-hosted runner's workspace like actions/checkout does, but keep the
 # Zephyr modules that `west update` cloned. Fetching them again costs about three
 # minutes a run; with them in place `west update` only checks their revisions.
+# Keep the downloaded build tools in bin/ too: each sits in a directory named
+# for its pinned version, and a failed download fails the whole job.
 # Use after actions/checkout with `clean: false`.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-KEEP=(lib/zephyr-workspace/modules lib/zephyr-workspace/bootloader)
+KEEP=(lib/zephyr-workspace/modules lib/zephyr-workspace/bootloader bin)
 
 git clean -ffdx "${KEEP[@]/#/--exclude=/}"
 git reset --hard HEAD
