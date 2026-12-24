@@ -8,14 +8,22 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agent_metrics import (  # noqa: E402
+    BenchRun,
     PullMetrics,
+    apply_bench_records,
     apply_costs,
+    attach_bench,
+    board_result,
     build_rounds,
+    find_reverts,
     find_ticket,
+    parse_bench,
     parse_cost,
     parse_record,
+    run_kind,
     split_shared_sessions,
     summarize,
+    summarize_bench,
 )
 
 ROUND_1 = """VERDICT: changes requested
@@ -185,3 +193,118 @@ def test_cost_record_without_a_number_is_skipped():
         ),
     )
     assert pr.cost_usd == 3.5
+
+
+def job(name, conclusion):
+    return {"name": name, "conclusion": conclusion}
+
+
+def test_bench_run_counts_only_board_jobs_that_ran():
+    # A PR push outside the gate skips every job, and GitHub shows the run as green.
+    assert (
+        board_result([job("build", "skipped"), job("integration-uart", "skipped")])
+        is None
+    )
+    assert (
+        board_result([job("build", "success"), job("integration-uart", "cancelled")])
+        is None
+    )
+    assert board_result([job("build", "failure")]) is None
+    assert board_result(
+        [job("integration-uart", "success"), job("integration-radio", "success")]
+    )
+    assert (
+        board_result(
+            [job("integration-uart", "failure"), job("integration-radio", "success")]
+        )
+        is False
+    )
+
+
+def test_probes_on_scratch_branches_are_not_bench_results():
+    def run(event, branch):
+        return {"event": event, "head_branch": branch}
+
+    assert run_kind(run("workflow_dispatch", "scratch/probe-14")) is None
+    assert run_kind(run("workflow_dispatch", "batch/audit-wave-2")) == "batch"
+    assert run_kind(run("pull_request", "batch/audit-wave-1")) == "batch"
+    assert run_kind(run("pull_request", "claude/b19-fix")) == "label"
+    assert run_kind(run("push", "main")) == "main"
+
+
+def test_revert_commit_names_the_reverted_pr():
+    merge = "739870a3" + "0" * 32
+    other = "1" * 40
+    commits = [
+        # git writes the full sha; the revert of PR 13 was hand-edited to 8 characters.
+        {
+            "sha": "3356878",
+            "commit": {
+                "message": 'Revert "fix (#13)"\n\nThis reverts commit 739870a3.'
+            },
+        },
+        {
+            "sha": "aaaaaaa",
+            "commit": {"message": f'Revert "x (#9)"\n\nThis reverts commit {other}.'},
+        },
+        {"sha": "2d02fb5", "commit": {"message": "Report failed IMU reads (#17)"}},
+    ]
+    assert find_reverts(commits, {merge: 13, other: 9}) == {13: "3356878", 9: "aaaaaaa"}
+
+
+def test_bench_record_needs_a_known_cause():
+    assert parse_bench(
+        '<!-- agent-bench {"run": 51554227719, "cause": "unproven"} -->'
+    ) == (
+        51554227719,
+        "unproven",
+    )
+    with pytest.raises(ValueError):
+        parse_bench('<!-- agent-bench {"run": 1, "cause": "flaky"} -->')
+    p = pull(13, [])
+    apply_bench_records(p, records('<!-- agent-bench {"run": 1, "cause": "flaky"} -->'))
+    assert p.bench_records == {}
+
+
+def test_bench_outcomes_and_failure_causes():
+    reverted = pull(13, build_rounds(records(ROUND_2)))
+    reverted.reverted_by = "3356878"
+    reverted.bench_records = {1: "unproven"}
+    caught = pull(18, build_rounds(records(ROUND_2)))
+    caught.bench_records = {3: "pr"}
+    clean = pull(17, build_rounds(records(ROUND_2)))
+    waiting = pull(31, build_rounds(records(ROUND_2)))
+    runs = [
+        BenchRun(
+            1, "2026-12-24T09:19:51Z", "batch", "batch/audit-wave-1", False, (13, 17)
+        ),
+        BenchRun(2, "2026-12-24T09:43:13Z", "batch", "batch/audit-wave-1", True, (17,)),
+        BenchRun(
+            3, "2026-12-24T15:20:33Z", "batch", "batch/audit-wave-1", False, (17, 18)
+        ),
+        BenchRun(4, "2026-12-24T15:21:50Z", "label", "fix/b08", False, (22,)),
+    ]
+    pulls = [reverted, caught, clean, waiting]
+    runs = attach_bench(pulls, runs)
+    assert [r.causes for r in runs] == [("unproven",), (), ("pr",), ()]
+    assert clean.bench_passed == [2] and clean.bench_failed == [1, 3]
+    assert [p.bench_outcome for p in pulls] == [
+        "reverted",
+        "bench-caught",
+        "passed",
+        "pending",
+    ]
+    assert summarize_bench(pulls, runs) == {
+        "board_runs": 4,
+        "board_runs_by_kind": {
+            "batch": {"passed": 1, "failed": 2},
+            "label": {"passed": 0, "failed": 1},
+        },
+        "failed_runs_by_cause": {"unproven": 1, "pr": 1, "untriaged": 1},
+        "merged_reviewed_prs_by_bench_outcome": {
+            "reverted": 1,
+            "bench-caught": 1,
+            "passed": 1,
+            "pending": 1,
+        },
+    }

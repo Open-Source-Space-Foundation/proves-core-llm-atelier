@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure the agent fix loop from GitHub: ticket-to-merge time, review rounds, findings per round.
+"""Measure the agent fix loop from GitHub: ticket-to-merge time, review rounds, findings per round, bench results.
 
 Times, commits and round order come from GitHub. Each review round adds one ledger
 comment for what GitHub cannot know (docs/agents/review-record.md):
@@ -12,6 +12,10 @@ comment for what GitHub cannot know (docs/agents/review-record.md):
 Usage:
     python3 tools/agent_metrics.py report [--repo OWNER/NAME] [--json out.json] [--markdown out.md]
     python3 tools/agent_metrics.py check PR_NUMBER [--repo OWNER/NAME] [--base-prefix batch/]
+
+Bench (hardware-in-the-loop) results come from the bench workflow's job results
+and from revert commits. A failed bench run gets its cause from an agent-bench
+record (docs/agents/review-record.md).
 
 Needs the gh CLI signed in. Uses only REST calls.
 """
@@ -44,6 +48,14 @@ LEGACY_VERDICT = re.compile(
     r"\AVERDICT:[^\n]*?(?:\((\d+) blocking(?:, (\d+) non-blocking)?\))?\s*$",
     re.MULTILINE,
 )
+BENCH_MARKER = re.compile(r"<!--\s*agent-bench\s*(\{.*?\})\s*-->", re.DOTALL)
+# pr: the PR's own code or test. older-bug: a defect the PR did not add.
+# bench-fault: the bench, runner or network. unproven: no cause shown yet.
+BENCH_CAUSES = ("pr", "older-bug", "bench-fault", "unproven")
+BENCH_WORKFLOW = "bench.yaml"
+# The jobs that flash and test a board. The build job does not touch one.
+BOARD_JOBS = ("integration-uart", "integration-radio")
+REVERTS = re.compile(r"This reverts commit ([0-9a-f]{7,40})")
 CLOSES_ISSUE = re.compile(
     r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b", re.IGNORECASE
 )
@@ -74,6 +86,19 @@ class Round:
         return sum(f.severity == "blocking" for f in self.findings)
 
 
+@dataclass(frozen=True)
+class BenchRun:
+    """One bench workflow run in which a board job ran to a result."""
+
+    id: int
+    at: str
+    kind: str  # "label" (one PR), "batch" (a batch branch), "main" (a push to main)
+    branch: str
+    passed: bool
+    prs: tuple[int, ...]  # PRs whose change was on the board
+    causes: tuple[str, ...] = ()  # from agent-bench records; empty means untriaged
+
+
 @dataclass
 class PullMetrics:
     """The loop's numbers for one PR."""
@@ -90,6 +115,22 @@ class PullMetrics:
     session_usd: dict[str, float] = field(default_factory=dict)
     session_role: dict[str, str] = field(default_factory=dict)
     session_at: dict[str, str] = field(default_factory=dict)
+    base: str = ""
+    merge_commit: str = ""
+    reverted_by: str = ""  # sha of the commit that reverted the merge
+    # Bench run id -> cause, from agent-bench records posted on this PR.
+    bench_records: dict[int, str] = field(default_factory=dict)
+    bench_passed: list[int] = field(default_factory=list)
+    bench_failed: list[int] = field(default_factory=list)
+
+    @property
+    def bench_outcome(self) -> str:
+        """reverted, bench-caught (a bench failure was its fault), passed, or pending."""
+        if self.reverted_by:
+            return "reverted"
+        if "pr" in self.bench_records.values():
+            return "bench-caught"
+        return "passed" if self.bench_passed else "pending"
 
     @property
     def cost_usd(self) -> float | None:
@@ -221,6 +262,117 @@ def split_shared_sessions(pulls: list[PullMetrics]) -> None:
             previous = max(previous, cumulative)
 
 
+def parse_bench(body: str) -> tuple[int, str] | None:
+    """Return (run id, cause) from an agent-bench record, or None when there is none."""
+    marker = BENCH_MARKER.search(body or "")
+    if not marker:
+        return None
+    raw = json.loads(marker.group(1))
+    if raw.get("cause") not in BENCH_CAUSES:
+        raise ValueError(f"cause must be one of {BENCH_CAUSES}: {raw}")
+    return int(raw["run"]), raw["cause"]
+
+
+def apply_bench_records(pull: PullMetrics, records: list[dict]) -> None:
+    """Keep the latest cause per bench run recorded on the PR."""
+    for record in sorted(records, key=lambda r: r["at"]):
+        try:
+            parsed = parse_bench(record["body"])
+        except (ValueError, KeyError, json.JSONDecodeError) as err:
+            print(
+                f"::warning::PR #{pull.number}: skipped agent-bench record: {err}",
+                file=sys.stderr,
+            )
+            continue
+        if parsed:
+            pull.bench_records[parsed[0]] = parsed[1]
+
+
+def board_result(jobs: list[dict]) -> bool | None:
+    """True if every board job that ran passed, False if one failed, None if none ran.
+
+    A job that was skipped or cancelled never reached a board, and GitHub shows a
+    run whose jobs all skipped as green, so it must not count as a pass.
+    """
+    ran = [
+        j["conclusion"]
+        for j in jobs
+        if j["name"] in BOARD_JOBS and j["conclusion"] in ("success", "failure")
+    ]
+    return None if not ran else all(c == "success" for c in ran)
+
+
+def run_kind(run: dict) -> str | None:
+    """Classify a bench run by what it tested, or None for a probe on a scratch branch."""
+    branch = run["head_branch"] or ""
+    if branch.startswith("batch/"):
+        return "batch"
+    if run["event"] == "push" and branch == "main":
+        return "main"
+    if run["event"] == "pull_request":
+        return "label"
+    return None
+
+
+def find_reverts(commits: list[dict], merge_commits: dict[str, int]) -> dict[int, str]:
+    """Map each PR whose merge commit was reverted to the reverting commit's sha."""
+    reverted = {}
+    for c in commits:
+        # git writes the full sha; a hand-edited message may shorten it.
+        for short in REVERTS.findall(c["commit"]["message"]):
+            for sha, number in merge_commits.items():
+                if sha.startswith(short):
+                    reverted[number] = c["sha"]
+    return reverted
+
+
+def attach_bench(pulls: list[PullMetrics], runs: list[BenchRun]) -> list[BenchRun]:
+    """Give each PR its board runs, and each run the causes recorded for it on any PR."""
+    by_number = {p.number: p for p in pulls}
+    causes: dict[int, set[str]] = {}
+    for p in pulls:
+        for run_id, cause in p.bench_records.items():
+            causes.setdefault(run_id, set()).add(cause)
+    attached = []
+    for run in runs:
+        for n in run.prs:
+            if n in by_number:
+                slot = (
+                    by_number[n].bench_passed
+                    if run.passed
+                    else by_number[n].bench_failed
+                )
+                slot.append(run.id)
+        attached.append(
+            BenchRun(
+                **(asdict(run) | {"causes": tuple(sorted(causes.get(run.id, ())))})
+            )
+        )
+    return attached
+
+
+def summarize_bench(pulls: list[PullMetrics], runs: list[BenchRun]) -> dict:
+    """Board runs by kind and failure cause, and each reviewed PR's bench outcome."""
+    by_kind: dict[str, dict[str, int]] = {}
+    failure_causes: dict[str, int] = {}
+    for run in runs:
+        slot = by_kind.setdefault(run.kind, {"passed": 0, "failed": 0})
+        slot["passed" if run.passed else "failed"] += 1
+        if not run.passed:
+            for cause in run.causes or ("untriaged",):
+                failure_causes[cause] = failure_causes.get(cause, 0) + 1
+    outcomes: dict[str, int] = {}
+    for p in pulls:
+        if p.rounds and p.merged_at:
+            outcomes[p.bench_outcome] = outcomes.get(p.bench_outcome, 0) + 1
+    return {
+        "board_runs": len(runs),
+        "board_runs_by_kind": by_kind,
+        "failed_runs_by_cause": failure_causes,
+        "merged_reviewed_prs_by_bench_outcome": outcomes,
+    }
+
+
 def find_ticket(pr_body: str) -> tuple[str, int | None, str | None]:
     """Name the PR's ticket: a closed issue number, or an agent-ticket marker's id and open time."""
     marker = TICKET_MARKER.search(pr_body or "")
@@ -311,10 +463,29 @@ def render_markdown(summary: dict, pulls: list[PullMetrics]) -> str:
             f"| {n} | {slot['reviews']} | {slot['severity'].get('blocking', 0)} "
             f"| {slot['severity'].get('non-blocking', 0)} | {cats or '-'} | {outs or '-'} |"
         )
+    bench = summary.get("bench")
+    if bench:
+        kinds = ", ".join(
+            f"{k} {v['passed']} passed / {v['failed']} failed"
+            for k, v in sorted(bench["board_runs_by_kind"].items())
+        )
+        causes = ", ".join(
+            f"{k} {v}" for k, v in sorted(bench["failed_runs_by_cause"].items())
+        )
+        outcomes = ", ".join(
+            f"{k} {v}"
+            for k, v in sorted(bench["merged_reviewed_prs_by_bench_outcome"].items())
+        )
+        lines += [
+            "",
+            f"Bench runs that reached a board: {bench['board_runs']} ({kinds or 'none'}).",
+            f"Failed runs by cause: {causes or 'none'}.",
+            f"Merged PRs by bench outcome: {outcomes or 'none'}.",
+        ]
     lines += [
         "",
-        "| PR | Ticket | Rounds | First clean round | Ticket to merge (h) | Cost (USD) |",
-        "|---|---|---|---|---|---|",
+        "| PR | Ticket | Rounds | First clean round | Ticket to merge (h) | Bench | Cost (USD) |",
+        "|---|---|---|---|---|---|---|",
     ]
     for p in pulls:
         if p.rounds:
@@ -322,6 +493,7 @@ def render_markdown(summary: dict, pulls: list[PullMetrics]) -> str:
             lines.append(
                 f"| #{p.number} | {ticket} | {len(p.rounds)} | {p.rounds_to_pass or '-'} "
                 f"| {p.ticket_to_merge_h if p.ticket_to_merge_h is not None else '-'} "
+                f"| {p.bench_outcome} "
                 f"| {p.cost_usd if p.cost_usd is not None else '-'} |"
             )
     return "\n".join(lines) + "\n"
@@ -376,9 +548,75 @@ def collect_pull(repo: str, pr: dict) -> PullMetrics:
         ticket_opened_at=opened or pr["created_at"],
         ticket_source=source,
         rounds=build_rounds(records),
+        base=pr["base"]["ref"],
+        merge_commit=pr.get("merge_commit_sha") or "",
     )
     apply_costs(pull, records)
+    apply_bench_records(pull, records)
     return pull
+
+
+def collect_bench(repo: str, pulls: list[PullMetrics]) -> list[BenchRun]:
+    """Find reverts of fix PRs and the bench runs that put each PR on a board."""
+    fixes = [p for p in pulls if p.base.startswith("batch/") and p.merged_at]
+    if fixes:
+        live = {b["name"] for b in gh_get(f"repos/{repo}/branches?per_page=100")}
+        since = min(p.merged_at for p in fixes)
+        commits = []
+        for branch in sorted(({p.base for p in fixes} | {"main"}) & live):
+            commits += gh_get(
+                f"repos/{repo}/commits?sha={branch}&since={since}&per_page=100"
+            )
+        merge_commits = {p.merge_commit: p.number for p in fixes}
+        for number, sha in find_reverts(commits, merge_commits).items():
+            next(p for p in fixes if p.number == number).reverted_by = sha
+
+    contains: dict[tuple[str, str], bool] = {}
+
+    def is_ancestor(sha: str, head: str) -> bool:
+        if (sha, head) not in contains:
+            status = gh_get(f"repos/{repo}/compare/{sha}...{head}")["status"]
+            contains[(sha, head)] = status in ("ahead", "identical")
+        return contains[(sha, head)]
+
+    runs: dict[int, BenchRun] = {}
+    page = 1
+    while True:
+        listing = _gh_api(
+            f"repos/{repo}/actions/workflows/{BENCH_WORKFLOW}/runs?per_page=100&page={page}"
+        )["workflow_runs"]
+        for run in listing:
+            kind = run_kind(run)
+            # A run that starts while paging shifts the pages, so one can repeat.
+            if (
+                run["id"] in runs
+                or kind is None
+                or run["conclusion"] not in ("success", "failure")
+            ):
+                continue
+            jobs = _gh_api(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")
+            passed = board_result(jobs["jobs"])
+            if passed is None:
+                continue
+            head = run["head_sha"]
+            if kind == "batch":
+                prs = tuple(
+                    p.number
+                    for p in fixes
+                    if p.merged_at < run["created_at"]
+                    and is_ancestor(p.merge_commit, head)
+                    and not (p.reverted_by and is_ancestor(p.reverted_by, head))
+                )
+            else:
+                prs = tuple(
+                    q["number"] for q in gh_get(f"repos/{repo}/commits/{head}/pulls")
+                )
+            runs[run["id"]] = BenchRun(
+                run["id"], run["created_at"], kind, run["head_branch"], passed, prs
+            )
+        if len(listing) < 100:
+            return sorted(runs.values(), key=lambda r: r.at)
+        page += 1
 
 
 def report(args: argparse.Namespace) -> int:
@@ -391,11 +629,13 @@ def report(args: argparse.Namespace) -> int:
         key=lambda p: p.number,
     )
     split_shared_sessions(pulls)
-    summary = summarize(pulls)
+    runs = attach_bench(pulls, collect_bench(args.repo, pulls))
+    summary = summarize(pulls) | {"bench": summarize_bench(pulls, runs)}
     if args.json:
         rows = [
             asdict(p)
             | {
+                "bench_outcome": p.bench_outcome,
                 "rounds_to_pass": p.rounds_to_pass,
                 "cost_usd": p.cost_usd,
                 "ticket_to_merge_h": p.ticket_to_merge_h,
@@ -406,7 +646,14 @@ def report(args: argparse.Namespace) -> int:
         ]
         with open(args.json, "w") as out:
             json.dump(
-                {"repo": args.repo, "summary": summary, "pulls": rows}, out, indent=2
+                {
+                    "repo": args.repo,
+                    "summary": summary,
+                    "pulls": rows,
+                    "bench_runs": [asdict(r) for r in runs],
+                },
+                out,
+                indent=2,
             )
             out.write("\n")
     text = render_markdown(summary, pulls)
