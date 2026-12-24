@@ -26,9 +26,10 @@ pytestmark = [pytest.mark.requires_face, pytest.mark.uart_only]
 detumbleManager = "ReferenceDeployment.detumbleManager"
 modeManager = "ReferenceDeployment.modeManager"
 ina219SysManager = "ReferenceDeployment.ina219SysManager"
-X_FACE_LOAD_SWITCHES = [
-    "ReferenceDeployment.face0LoadSwitch",
-    "ReferenceDeployment.face1LoadSwitch",
+# X+ and X- coils: (load switch, coil driver)
+X_FACES = [
+    ("ReferenceDeployment.face0LoadSwitch", "ReferenceDeployment.drv2605Face0Manager"),
+    ("ReferenceDeployment.face1LoadSwitch", "ReferenceDeployment.drv2605Face1Manager"),
 ]
 
 DEFAULT_PARAMS = {
@@ -125,9 +126,32 @@ def _assert_power_stays_off(
         time.sleep(POWER_POLL_S)
 
 
-def _faces(fprime_test_api: IntegrationTestAPI, command: str) -> None:
-    for load_switch in X_FACE_LOAD_SWITCHES:
+def _faces(fprime_test_api: IntegrationTestAPI, command: str, load_switches) -> None:
+    for load_switch in load_switches:
         proves_send_and_assert_command(fprime_test_api, f"{load_switch}.{command}")
+
+
+def _power_working_x_faces(fprime_test_api: IntegrationTestAPI) -> list[str]:
+    """Power each X face and keep it on only if its coil driver initializes.
+
+    A powered face whose devices do not answer slows every 1 Hz cycle until the
+    health check resets the board; a separate dead-face test guards that. These
+    tests are about the coils, so they leave such a face off.
+    """
+    working = []
+    for load_switch, driver in X_FACES:
+        proves_send_and_assert_command(fprime_test_api, f"{load_switch}.TURN_ON")
+        time.sleep(1.5)  # the DRV2605 is ready 1 s after its face powers on
+        # START 0 initializes the driver and drives nothing; it fails if the driver does not answer
+        try:
+            fprime_test_api.send_and_assert_command(f"{driver}.START", [0], timeout=3)
+            working.append(load_switch)
+        except AssertionError:
+            proves_send_and_assert_command(fprime_test_api, f"{load_switch}.TURN_OFF")
+    assert working, (
+        "no X face coil driver initialized on this board; cannot test the coils"
+    )
+    return working
 
 
 def _start_pulse(
@@ -159,7 +183,7 @@ def _restore_board(fprime_test_api: IntegrationTestAPI) -> None:
         ),
         lambda: _set_params(fprime_test_api, **DEFAULT_PARAMS),
         lambda: _exit_safe_mode_if_needed(fprime_test_api),
-        lambda: _faces(fprime_test_api, "TURN_OFF"),
+        lambda: _faces(fprime_test_api, "TURN_OFF", [ls for ls, _ in X_FACES]),
     ]
     errors = []
     for step in steps:
@@ -173,9 +197,9 @@ def _restore_board(fprime_test_api: IntegrationTestAPI) -> None:
 
 @pytest.fixture
 def bench(fprime_test_api: IntegrationTestAPI, start_gds):
-    """Power the X faces with detumble off and measure the baseline power.
+    """Power the working X faces with detumble off and measure the baseline power.
 
-    Yields the baseline and a history of MagnetorquerStopFailed events. The
+    Yields the baseline, the powered faces and a history of MagnetorquerStopFailed events. The
     command helpers clear the main histories before every send, so the stop
     failures are kept in a subhistory, which clear_histories leaves alone.
     """
@@ -186,10 +210,9 @@ def bench(fprime_test_api: IntegrationTestAPI, start_gds):
         proves_send_and_assert_command(
             fprime_test_api, f"{detumbleManager}.SET_MODE", ["DISABLED"]
         )
-        _faces(fprime_test_api, "TURN_ON")
-        time.sleep(1.5)  # the DRV2605 is ready 1 s after its face powers on
+        faces = _power_working_x_faces(fprime_test_api)
         baseline = _get_power(fprime_test_api)
-        yield baseline, stop_failures
+        yield baseline, stop_failures, faces
     finally:
         fprime_test_api.remove_event_subhistory(stop_failures)
         _restore_board(fprime_test_api)
@@ -204,7 +227,7 @@ def test_01_pulse_ends_after_torque_duration(
     fprime_test_api: IntegrationTestAPI, bench
 ):
     """A pulse stops by itself after TORQUE_DURATION and stays off through COOLDOWN."""
-    baseline, stop_failures = bench
+    baseline, stop_failures, faces = bench
     _force_hysteresis(fprime_test_api, (8, 0), (20, 0))
     _start_pulse(fprime_test_api, cooldown_s=20, baseline=baseline)
     started = time.monotonic()
@@ -220,7 +243,7 @@ def test_02_disable_mid_pulse_turns_coils_off(
     fprime_test_api: IntegrationTestAPI, bench
 ):
     """SET_MODE DISABLED during a pulse turns the coils off at once."""
-    baseline, stop_failures = bench
+    baseline, stop_failures, faces = bench
     _force_hysteresis(fprime_test_api, (30, 0), (1, 0))
     _start_pulse(fprime_test_api, cooldown_s=1, baseline=baseline)
 
@@ -244,7 +267,7 @@ def test_03_safe_mode_mid_pulse_disables_detumble(
     Safe mode also turns off faces 2 to 5 and the payload, and EXIT_SAFE_MODE
     turns none of them back on.
     """
-    baseline, stop_failures = bench
+    baseline, stop_failures, faces = bench
     _force_hysteresis(fprime_test_api, (30, 0), (1, 0))
     _start_pulse(fprime_test_api, cooldown_s=1, baseline=baseline)
 
@@ -259,6 +282,6 @@ def test_03_safe_mode_mid_pulse_disables_detumble(
         events=[f"{modeManager}.ExitingSafeMode"],
     )
     _set_params(fprime_test_api, TORQUE_DURATION=_time_interval(1, 0))
-    _faces(fprime_test_api, "TURN_ON")
+    _faces(fprime_test_api, "TURN_ON", faces)
     _assert_power_stays_off(fprime_test_api, baseline, 10, "after safe mode")
     _assert_no_stop_failure(stop_failures)
