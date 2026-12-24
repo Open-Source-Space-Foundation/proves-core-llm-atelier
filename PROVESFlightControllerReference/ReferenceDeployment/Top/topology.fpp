@@ -307,6 +307,7 @@ module ReferenceDeployment {
       #rateGroup1Hz.RateGroupMemberOut[21] -> ComCcsdsSband.tcSecurityDeframer.run
       rateGroup1Hz.RateGroupMemberOut[22] -> Update.deltaPatcher.run
       rateGroup1Hz.RateGroupMemberOut[23] -> lora.run
+      rateGroup1Hz.RateGroupMemberOut[24] -> rtcManager.run
 
     }
 
@@ -520,9 +521,13 @@ module ReferenceDeployment {
 
     }
 
-    connections FatalHandler {
-      CdhCore.fatalHandler.stopWatchdog -> watchdog.stop
-
+    connections ResetManager {
+      # COLD_RESET stops feeding the external watchdog so it power-cycles the board
+      resetManager.stopWatchdog -> watchdog.stop
+      resetManager.clearQuickFaults -> CdhCore.fatalHandler.clearQuickFaults
+      # INJECT_FAULT persists the anti-replay counters first, without marking a clean shutdown
+      resetManager.persistReplayCounter[0] -> ComCcsdsUart.tcSecurityDeframer.prepareForReboot
+      resetManager.persistReplayCounter[1] -> ComCcsdsLora.tcSecurityDeframer.prepareForReboot
     }
 
   }

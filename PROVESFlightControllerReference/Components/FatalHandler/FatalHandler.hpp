@@ -42,6 +42,9 @@ class FatalHandler final : public FatalHandlerComponentBase {
     void FatalReceive_handler(const FwIndexType portNum, /*!< The port number*/
                               FwEventIdType Id           /*!< The ID of the FATAL event*/
     );
+
+    //! Handler for clearQuickFaults: clears the fault reboot count
+    void clearQuickFaults_handler(const FwIndexType portNum /*!< The port number*/) override;
 };
 
 }  // namespace Components

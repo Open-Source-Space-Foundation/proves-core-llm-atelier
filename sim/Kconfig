@@ -5,6 +5,11 @@ config PROVES_CLOCK_SIM
 	default y
 	depends on ARCH_POSIX
 
+config PROVES_RESET_SCRATCH_SIM
+	bool
+	default y
+	depends on ARCH_POSIX
+
 config PROVES_GPIO_LATCH_SIM
 	bool
 	default y

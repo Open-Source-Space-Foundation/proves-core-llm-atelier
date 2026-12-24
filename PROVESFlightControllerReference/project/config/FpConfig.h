@@ -129,6 +129,13 @@ extern "C" {
 // If enabled, allows additional compiler optimizations and prevents code from running after an assertion trips.
 // If disabled (default), allows the FATAL event handler to decide whether code should continue running after an
 // assertion trips.
+// PROVES: on the flight board a failed FW_ASSERT aborts at once (abort -> k_panic -> FatalHandler.cpp reboots).
+// Otherwise AssertFatalAdapter only queues a FATAL event and the asserting thread runs on past the assert until the
+// event logger hands the FATAL to FatalHandler. native_sim keeps 0: its abort() is the host's and would kill the
+// process instead of rebooting it, and unit tests record asserts through hooks that return.
+#if defined(__ZEPHYR__) && !defined(CONFIG_ARCH_POSIX)
+#define FW_ASSERTIONS_ALWAYS_ABORT 1
+#endif
 #ifndef FW_ASSERTIONS_ALWAYS_ABORT
 #define FW_ASSERTIONS_ALWAYS_ABORT 0
 #endif
