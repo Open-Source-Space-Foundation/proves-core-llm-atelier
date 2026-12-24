@@ -80,7 +80,7 @@ classDiagram
 | Name | Type | Description |
 |---|---|---|
 | modeChanged | SystemModeChanged | Notifies components of mode changes |
-| loadSwitchTurnOn | Fw.Signal [8] | Turn on load switches |
+| loadSwitchTurnOn | Fw.Signal [6] | Turn on the face load switches |
 | loadSwitchTurnOff | Fw.Signal [8] | Turn off load switches |
 | voltageGet | Drv.VoltageGet | Query system voltage; a FAILURE status skips the low-battery checks that tick |
 | stopWatchdog | Fw.Signal | Stops the hardware watchdog to trigger a power cycle (called on command loss) |
