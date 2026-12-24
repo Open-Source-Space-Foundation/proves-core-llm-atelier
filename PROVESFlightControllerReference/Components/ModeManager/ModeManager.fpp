@@ -28,28 +28,30 @@ module Components {
     port ForceSafeModeWithReason(reason: SafeModeReason)
 
     @ Component to manage system modes and orchestrate safe mode transitions
-    @ based on voltage, watchdog faults, and communication timeouts
-    active component ModeManager {
+    @ based on voltage, watchdog faults, and communication timeouts.
+    @ Every handler that reads or changes the mode is guarded, so the rate group,
+    @ command dispatcher and reboot callers take one lock and transitions run one at a time.
+    passive component ModeManager {
 
         # ----------------------------------------------------------------------
         # Input Ports
         # ----------------------------------------------------------------------
 
         @ Port receiving calls from the rate group (1Hz)
-        sync input port run: Svc.Sched
+        guarded input port run: Svc.Sched
 
         @ Port receiving completion status of the safe mode sequence
         sync input port completeSequence: Fw.CmdResponse
 
         @ Port to force safe mode entry (callable by other components)
         @ Accepts SafeModeReason - pass NONE to default to EXTERNAL_REQUEST
-        async input port forceSafeMode: Components.ForceSafeModeWithReason
+        guarded input port forceSafeMode: Components.ForceSafeModeWithReason
 
         @ Port to query the current system mode
         sync input port getMode: Components.GetSystemMode
 
         @ Port called before intentional reboot to set clean shutdown flag
-        sync input port prepareForReboot: Fw.Signal
+        guarded input port prepareForReboot: Fw.Signal
 
         @ Port receiving a signal when any packet has been routed by ProvesRouter
         @ Resets the command loss timer
@@ -74,7 +76,7 @@ module Components {
         @ Ports to turn off LoadSwitch instances (6 face switches + 2 payload switches)
         output port loadSwitchTurnOff: [8] Fw.Signal
 
-        @ Port to get system voltage from INA219 manager
+        @ Port to get system voltage from INA219 manager; a FAILURE reading skips the low-battery check
         output port voltageGet: Drv.VoltageGet
 
         @ Port to stop the watchdog, triggering a hardware power cycle
@@ -85,17 +87,17 @@ module Components {
         # ----------------------------------------------------------------------
 
         @ Command to force system into safe mode
-        sync command FORCE_SAFE_MODE()
+        guarded command FORCE_SAFE_MODE()
 
         @ Command to manually exit safe mode
-        @ Only succeeds if currently in safe mode
-        sync command EXIT_SAFE_MODE()
+        @ An OK no-op when already in NORMAL mode
+        guarded command EXIT_SAFE_MODE()
 
         @ Command to get the current system mode
-        sync command GET_CURRENT_MODE()
+        guarded command GET_CURRENT_MODE()
 
         @ Command to get the current safe mode reason
-        sync command GET_SAFE_MODE_REASON()
+        guarded command GET_SAFE_MODE_REASON()
 
         # ----------------------------------------------------------------------
         # Events
@@ -188,7 +190,18 @@ module Components {
             duration: U32 @< Seconds since last authenticated packet
         ) \
             severity warning high \
-            format "Command loss detected after {} seconds without contact - entering safe mode"
+            format "Command loss detected after {} seconds without contact"
+
+        @ Event emitted when stored mode parameters break their bounds and the defaults are used instead
+        event ModeParametersInvalid(
+            entryVoltage: F32 @< SafeModeEntryVoltage as stored
+            recoveryVoltage: F32 @< SafeModeRecoveryVoltage as stored
+            debounceSeconds: U32 @< SafeModeDebounceSeconds as stored
+            commLossSeconds: U32 @< COMM_LOSS_TIME seconds as stored
+        ) \
+            severity warning high \
+            format "Mode parameters invalid (entry={}V recovery={}V debounce={}s comm loss={}s) - defaults in use for the invalid group" \
+            throttle 1
 
         # ----------------------------------------------------------------------
         # Telemetry
@@ -203,6 +216,9 @@ module Components {
         @ Current safe mode reason (NONE if not in safe mode)
         telemetry CurrentSafeModeReason: SafeModeReason
 
+        @ Ticks since boot whose system voltage read failed; the low-battery checks were skipped on those ticks
+        telemetry VoltageReadFailures: U32
+
         # ----------------------------------------------------------------------
         # Parameters
         # ----------------------------------------------------------------------
@@ -210,16 +226,16 @@ module Components {
         @ Voltage threshold for safe mode entry (V)
         param SafeModeEntryVoltage: F32 default 6.7
 
-        @ Voltage threshold for safe mode recovery (V)
+        @ Voltage threshold for safe mode recovery (V); must be above SafeModeEntryVoltage
         param SafeModeRecoveryVoltage: F32 default 8.0
 
-        @ Debounce time for voltage transitions (seconds)
+        @ Debounce time for voltage transitions (seconds); must be at least 1
         param SafeModeDebounceSeconds: U32 default 10
 
         param SAFEMODE_SEQUENCE_FILE: string default "/seq/enter_safe.bin"
 
         @ Time (in seconds) without an authenticated packet before triggering command loss safe mode
-        @ Default: 3 days = 3*60*60*24
+        @ Default: 3 days = 3*60*60*24. Must be at least 1 second
         param COMM_LOSS_TIME: Fw.TimeIntervalValue default {seconds = 3*60*60*24, useconds = 0}
 
         ###############################################################################
