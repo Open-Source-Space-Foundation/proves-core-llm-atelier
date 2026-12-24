@@ -331,7 +331,7 @@ def test_safe_05_auto_entry_low_voltage(fprime_test_api: IntegrationTestAPI, sta
 
     Expected behavior:
     - Voltage must be below 6.7V threshold for 10 consecutive seconds (1Hz checks)
-    - Invalid voltage readings also count as faults
+    - A failed voltage read is not a fault: it skips the check and breaks the run of low readings
     - AutoSafeModeEntry event emitted with reason=LOW_BATTERY and voltage value
     - Mode changes to SAFE_MODE
     - All 8 load switches turned OFF

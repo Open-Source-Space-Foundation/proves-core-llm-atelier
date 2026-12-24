@@ -20,29 +20,31 @@ The ModeManager component manages system operational modes and orchestrates tran
 | MM0008 | The ModeManager shall detect unintended reboots and enter safe mode with reason SYSTEM_FAULT | Integration Testing |
 | MM0009 | The ModeManager shall automatically enter safe mode when voltage drops below configurable threshold | Integration Testing |
 | MM0010 | The ModeManager shall automatically exit safe mode (LOW_BATTERY only) when voltage recovers above configurable threshold | Integration Testing |
-| MM0011 | The ModeManager shall enter safe mode with reason COMMAND_LOSS if no authenticated packet is received within COMM_LOSS_TIME after the first packet | Integration Testing |
+| MM0011 | The ModeManager shall stop the watchdog if no authenticated packet is received within COMM_LOSS_TIME of boot or of the last packet, and enter safe mode with reason COMMAND_LOSS when it is in NORMAL mode. In SAFE_MODE it keeps the existing reason | Unit Testing, Integration Testing |
+| MM0012 | The ModeManager shall skip the low-battery entry and recovery checks on a tick whose voltage read failed, and count those ticks in VoltageReadFailures telemetry | Unit Testing |
+| MM0013 | The ModeManager shall use the default value of a mode parameter group when SafeModeRecoveryVoltage is not above SafeModeEntryVoltage, SafeModeDebounceSeconds is 0, or COMM_LOSS_TIME is under 1 s, and report it | Unit Testing |
+| MM0014 | The ModeManager shall run mode transitions one at a time: every handler that reads or changes the mode holds the component lock | Inspection |
 
 ## Class Diagram
 
 ```mermaid
 classDiagram
     class ModeManager {
-        <<Active Component>>
+        <<Passive Component>>
         - m_mode: SystemMode
         - m_safeModeEntryCount: U32
         - m_safeModeReason: SafeModeReason
         - m_safeModeVoltageCounter: U32
         - m_recoveryVoltageCounter: U32
-        - m_lastPacketRoutedTime: Fw::Time
-        + init(queueDepth, instance)
+        - m_commandLossCounter: U32
+        + init(instance)
         - run_handler()
         - forceSafeMode_handler(reason)
         - getMode_handler(): SystemMode
         - prepareForReboot_handler()
         - packetRouted_handler()
-        - enterSafeMode(reason)
+        - enterSafeMode(reason, sequence)
         - exitSafeMode()
-        - exitSafeModeAutomatic(voltage)
     }
     class SystemMode {
         <<enumeration>>
@@ -57,6 +59,7 @@ classDiagram
         GROUND_COMMAND = 3
         EXTERNAL_REQUEST = 4
         LORA = 5
+        COMMAND_LOSS = 6
     }
     ModeManager --> SystemMode
     ModeManager --> SafeModeReason
@@ -67,10 +70,10 @@ classDiagram
 ### Input Ports
 | Name | Type | Kind | Description |
 |---|---|---|---|
-| run | Svc.Sched | sync | 1Hz periodic calls for telemetry, voltage monitoring, and command loss detection |
-| forceSafeMode | ForceSafeModeWithReason | async | Safe mode requests from external components |
+| run | Svc.Sched | guarded | 1Hz periodic calls for telemetry, voltage monitoring, and command loss detection |
+| forceSafeMode | ForceSafeModeWithReason | guarded | Safe mode requests from external components |
 | getMode | GetSystemMode | sync | Query current system mode |
-| prepareForReboot | Fw.Signal | sync | Set clean shutdown flag before intentional reboot |
+| prepareForReboot | Fw.Signal | guarded | Set clean shutdown flag before intentional reboot |
 | packetRouted | Fw.Signal | sync | Resets the command loss timer when an authenticated packet is received from ProvesRouter |
 
 ### Output Ports
@@ -79,15 +82,19 @@ classDiagram
 | modeChanged | SystemModeChanged | Notifies components of mode changes |
 | loadSwitchTurnOn | Fw.Signal [8] | Turn on load switches |
 | loadSwitchTurnOff | Fw.Signal [8] | Turn off load switches |
-| voltageGet | Drv.VoltageGet | Query system voltage |
+| voltageGet | Drv.VoltageGet | Query system voltage; a FAILURE status skips the low-battery checks that tick |
 | stopWatchdog | Fw.Signal | Stops the hardware watchdog to trigger a power cycle (called on command loss) |
 
 ## Commands
 
 | Name | Description |
 |---|---|
-| FORCE_SAFE_MODE | Forces safe mode with reason GROUND_COMMAND |
-| EXIT_SAFE_MODE | Exits safe mode (fails if not in safe mode) |
+| FORCE_SAFE_MODE | Forces safe mode with reason GROUND_COMMAND; OK no-op in safe mode (keeps the reason) |
+| EXIT_SAFE_MODE | Exits safe mode; OK no-op in NORMAL mode |
+| GET_CURRENT_MODE | Reports the mode in an event |
+| GET_SAFE_MODE_REASON | Reports the safe mode reason in an event |
+
+All commands are guarded, as are `run`, `forceSafeMode` and `prepareForReboot`, so the rate group, the command dispatcher and the reboot callers never change the mode at the same time. `getMode` stays sync and lock-free so a component the mode broadcast calls can read the mode back without deadlock.
 
 ## Parameters
 
@@ -100,7 +107,7 @@ Voltage thresholds and command loss timeout are configurable via F-Prime paramet
 | SafeModeDebounceSeconds | U32 | 10 | Consecutive seconds required for transitions |
 | COMM_LOSS_TIME | Fw.TimeIntervalValue | {seconds=3*60*60*24} | Time without an authenticated packet before command loss safe mode entry (default: 3 days) |
 
-Parameters can be modified at runtime via `PRM_SET` commands.
+Parameters can be modified at runtime via `PRM_SET` commands. Each tick checks them: when SafeModeRecoveryVoltage is not above SafeModeEntryVoltage (the mode would flap), SafeModeDebounceSeconds is 0, or COMM_LOSS_TIME is under 1 s (a power cycle on every boot), ModeManager uses the defaults for that group (the three voltage parameters together, or COMM_LOSS_TIME alone) and emits `ModeParametersInvalid` once until a valid set.
 
 ## Events
 
@@ -114,9 +121,10 @@ Parameters can be modified at runtime via `PRM_SET` commands.
 | ManualSafeModeEntry | ACTIVITY_HI | Safe mode commanded via FORCE_SAFE_MODE |
 | ExternalFaultDetected | WARNING_HI | External component triggered safe mode |
 | PreparingForReboot | ACTIVITY_HI | Clean shutdown flag being set |
-| CommandValidationFailed | WARNING_LO | Command validation failed |
 | StatePersistenceFailure | WARNING_LO | State save/load failed |
-| CommandLossDetected | WARNING_HI | Command loss timeout exceeded; entering safe mode with reason COMMAND_LOSS |
+| CommandLossDetected | WARNING_HI | Command loss timeout exceeded; the watchdog is stopped and, from NORMAL, safe mode is entered with reason COMMAND_LOSS |
+| SafeModeRequestIgnored | WARNING_LO | forceSafeMode called while already in safe mode |
+| ModeParametersInvalid | WARNING_HI | Stored mode parameters break their bounds; the invalid group uses its defaults |
 
 ## Telemetry
 
@@ -125,6 +133,7 @@ Parameters can be modified at runtime via `PRM_SET` commands.
 | CurrentMode | U8 | Current mode (1=SAFE_MODE, 2=NORMAL) |
 | SafeModeEntryCount | U32 | Times safe mode entered (persists across reboots) |
 | CurrentSafeModeReason | SafeModeReason | Current reason (NONE if not in safe mode) |
+| VoltageReadFailures | U32 | Ticks since boot whose voltage read failed (low-battery checks skipped on those ticks) |
 
 ## State Persistence
 
@@ -143,7 +152,8 @@ On load, a file whose mode is not a valid `SystemMode` or whose reason is not a 
 | LOW_BATTERY | Voltage below threshold | Yes (when voltage recovers) |
 | SYSTEM_FAULT | Unintended reboot detected | No |
 | GROUND_COMMAND | FORCE_SAFE_MODE command | No |
-| EXTERNAL_REQUEST | forceSafeMode port call or command loss timeout | No |
+| EXTERNAL_REQUEST | forceSafeMode port call with reason NONE | No |
+| COMMAND_LOSS | Command loss timeout while in NORMAL | No |
 | LORA | LoRa communication fault | No |
 
 ## Load Switch Mapping
@@ -165,15 +175,16 @@ sequenceDiagram
     participant RateGroup
 
     AuthRouter->>ModeManager: packetRouted() [on each authenticated packet]
-    Note over ModeManager: Resets m_commandLossStartTime to now
+    Note over ModeManager: Resets m_commandLossCounter to 0 (it also starts at 0 on boot)
 
     loop Every 1Hz (no packets received)
         RateGroup->>ModeManager: run()
-        ModeManager->>ModeManager: Check if now > start + COMM_LOSS_TIME
+        ModeManager->>ModeManager: Increment counter, check counter >= COMM_LOSS_TIME
     end
     Note over ModeManager: Timeout exceeded
     ModeManager->>ModeManager: log CommandLossDetected event
-    ModeManager->>ModeManager: enterSafeMode(COMMAND_LOSS)
+    ModeManager->>ModeManager: enterSafeMode(COMMAND_LOSS) if NORMAL
+    ModeManager->>ModeManager: stopWatchdog (power cycle)
 ```
 
 ### Safe Mode Entry (Low Voltage)
@@ -187,8 +198,8 @@ sequenceDiagram
     loop Every 1Hz
         RateGroup->>ModeManager: run()
         ModeManager->>INA219: voltageGet_out()
-        INA219-->>ModeManager: voltage < threshold
-        ModeManager->>ModeManager: Increment counter
+        INA219-->>ModeManager: voltage, SUCCESS
+        ModeManager->>ModeManager: Increment counter if voltage < threshold, else reset it
     end
     Note over ModeManager: After debounce period
     ModeManager->>ModeManager: enterSafeMode(LOW_BATTERY)

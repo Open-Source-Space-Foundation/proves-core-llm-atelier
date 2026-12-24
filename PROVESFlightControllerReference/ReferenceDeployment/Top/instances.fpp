@@ -43,11 +43,6 @@ module ReferenceDeployment {
     stack size Default.STACK_SIZE \
     priority 3
 
-  instance modeManager: Components.ModeManager base id 0x1000A000 \
-    queue size Default.QUEUE_SIZE \
-    stack size Default.STACK_SIZE \
-    priority 4
-
   instance cmdSeq: Svc.CmdSequencer base id 0x10006000 \
     queue size Default.QUEUE_SIZE * 2 \
     stack size Default.STACK_SIZE \
@@ -78,6 +73,9 @@ module ReferenceDeployment {
   # Passive component instances
   # ----------------------------------------------------------------------
   instance rateGroupDriver: Svc.RateGroupDriver base id 0x10010000
+
+  # Passive since its handlers are guarded; keeps its old base id so the dictionary ids do not move
+  instance modeManager: Components.ModeManager base id 0x1000A000
 
   instance version: Svc.Version base id 0x10011000
 

@@ -170,18 +170,15 @@ void ModeManagerTester ::testExitSafeModeCommand() {
 }
 
 void ModeManagerTester ::testExitSafeModeWhenAlreadyNormal() {
-    // Defined behavior: although the FPP comment says EXIT_SAFE_MODE "only
-    // succeeds if currently in safe mode", the handler is unconditional. In
-    // NORMAL mode it still responds OK, emits ExitingSafeMode, re-drives the
-    // load switches on, and re-broadcasts NORMAL.
+    // EXIT_SAFE_MODE in NORMAL mode is an OK no-op (older startup sequences send it on every boot):
+    // no event, no switch activity, no mode broadcast
+    this->clearHistory();
     this->sendCmd_EXIT_SAFE_MODE(0, 5);
     ASSERT_CMD_RESPONSE_SIZE(1);
     ASSERT_CMD_RESPONSE(0, ModeManagerComponentBase::OPCODE_EXIT_SAFE_MODE, 5, Fw::CmdResponse(Fw::CmdResponse::OK));
-    ASSERT_EVENTS_SIZE(1);
-    ASSERT_EVENTS_ExitingSafeMode_SIZE(1);
-    ASSERT_from_loadSwitchTurnOn_SIZE(8);
-    ASSERT_from_modeChanged_SIZE(1);
-    ASSERT_from_modeChanged(0, Components::SystemMode::NORMAL);
+    ASSERT_EVENTS_SIZE(0);
+    ASSERT_from_loadSwitchTurnOn_SIZE(0);
+    ASSERT_from_modeChanged_SIZE(0);
     ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
 }
 
@@ -202,12 +199,7 @@ void ModeManagerTester ::testModeQueryCommandsInSafeMode() {
 }
 
 void ModeManagerTester ::testForceSafeModePortDefaultsReason() {
-    // forceSafeMode is an async port: nothing happens until dispatch
     this->invoke_to_forceSafeMode(0, Components::SafeModeReason::NONE);
-    ASSERT_from_runSequence_SIZE(0);
-    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
-
-    ASSERT_EQ(this->dispatchOne(this->component), ModeManagerComponentBase::MSG_DISPATCH_OK);
 
     // A NONE reason is promoted to EXTERNAL_REQUEST
     ASSERT_EVENTS_SIZE(2);
@@ -226,7 +218,6 @@ void ModeManagerTester ::testForceSafeModePortDefaultsReason() {
 void ModeManagerTester ::testForceSafeModePortExplicitReason() {
     // An explicit reason (LORA) is passed through unchanged
     this->invoke_to_forceSafeMode(0, Components::SafeModeReason::LORA);
-    ASSERT_EQ(this->dispatchOne(this->component), ModeManagerComponentBase::MSG_DISPATCH_OK);
 
     ASSERT_EVENTS_SIZE(2);
     ASSERT_EVENTS_ExternalFaultDetected_SIZE(1);
@@ -242,7 +233,6 @@ void ModeManagerTester ::testForceSafeModePortIgnoredInSafeMode() {
 
     // A port request while already in safe mode is ignored with a warning
     this->invoke_to_forceSafeMode(0, Components::SafeModeReason::LORA);
-    ASSERT_EQ(this->dispatchOne(this->component), ModeManagerComponentBase::MSG_DISPATCH_OK);
 
     ASSERT_EVENTS_SIZE(1);
     ASSERT_EVENTS_SafeModeRequestIgnored_SIZE(1);
@@ -489,18 +479,158 @@ void ModeManagerTester ::testPacketRoutedResetsCommandLossTimer() {
     ASSERT_EVENTS_CommandLossDetected(0, 3);
     ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::SAFE_MODE);
 
-    // Defined behavior: packetRouted also clears the debounce latch, so a
-    // second timeout re-triggers the full command loss response (including
-    // another safe mode entry, incrementing the count) even though the
-    // component is already in SAFE_MODE
+    // packetRouted clears the debounce latch, so a second timeout power-cycles again. The component is
+    // already in SAFE_MODE, so it is not re-entered: the entry count and reason stay as they were
     this->clearHistory();
     this->invoke_to_packetRouted(0);
     this->tick(3);
     ASSERT_EVENTS_CommandLossDetected_SIZE(1);
-    ASSERT_EVENTS_EnteringSafeMode_SIZE(1);
+    ASSERT_EVENTS_EnteringSafeMode_SIZE(0);
+    ASSERT_from_runSequence_SIZE(0);
     ASSERT_from_stopWatchdog_SIZE(1);
-    ASSERT_TLM_SafeModeEntryCount_SIZE(4);
-    ASSERT_TLM_SafeModeEntryCount(3, 2);
+    ASSERT_TLM_SafeModeEntryCount_SIZE(3);
+    ASSERT_TLM_SafeModeEntryCount(2, 1);
+}
+
+void ModeManagerTester ::testCommandLossInLowBatteryKeepsReason() {
+    this->paramSet_COMM_LOSS_TIME(Fw::TimeIntervalValue(5, 0), Fw::ParamValid::VALID);
+    this->setDebounceSeconds(1);
+
+    // Low battery first
+    this->m_voltage = 6.0;
+    this->tick(1);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::SAFE_MODE);
+
+    // Command loss while in LOW_BATTERY safe mode: power cycle, but no second entry and no new reason
+    this->clearHistory();
+    this->tick(4);
+    ASSERT_EVENTS_CommandLossDetected_SIZE(1);
+    ASSERT_EVENTS_EnteringSafeMode_SIZE(0);
+    ASSERT_from_stopWatchdog_SIZE(1);
+    ASSERT_from_runSequence_SIZE(0);
+    this->sendCmd_GET_SAFE_MODE_REASON(0, 1);
+    ASSERT_EVENTS_CurrentSafeModeReasonReading(0, Components::SafeModeReason::LOW_BATTERY);
+    ModeManager::PersistentState state;
+    ASSERT_TRUE(this->readStateFile(state));
+    ASSERT_EQ(state.safeModeEntryCount, 1U);
+    ASSERT_EQ(state.safeModeReason, static_cast<U8>(Components::SafeModeReason::LOW_BATTERY));
+
+    // So voltage recovery still exits on its own
+    this->clearHistory();
+    this->m_voltage = 8.5;
+    this->tick(1);
+    ASSERT_EVENTS_AutoSafeModeExit_SIZE(1);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
+}
+
+void ModeManagerTester ::testFailedVoltageReadSkipsLowBatteryCheck() {
+    this->setDebounceSeconds(3);
+
+    // A dead sensor reads 0 V with FAILURE: never a low battery
+    this->m_voltage = 0.0;
+    this->m_voltageValid = Fw::Success::FAILURE;
+    this->tick(20);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
+    ASSERT_EVENTS_AutoSafeModeEntry_SIZE(0);
+    ASSERT_TLM_VoltageReadFailures_SIZE(20);
+    ASSERT_TLM_VoltageReadFailures(19, 20);
+
+    // A failed read breaks a run of low readings: low, low, failed, low, low stays NORMAL
+    this->clearHistory();
+    this->m_voltage = 6.0;
+    this->m_voltageValid = Fw::Success::SUCCESS;
+    this->tick(2);
+    this->m_voltageValid = Fw::Success::FAILURE;
+    this->tick(1);
+    this->m_voltageValid = Fw::Success::SUCCESS;
+    this->tick(2);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
+
+    // A third consecutive valid low reading enters safe mode; the failure count kept counting
+    this->tick(1);
+    ASSERT_TLM_VoltageReadFailures(5, 21);
+    ASSERT_EVENTS_AutoSafeModeEntry_SIZE(1);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::SAFE_MODE);
+}
+
+void ModeManagerTester ::testFailedVoltageReadDoesNotAutoRecover() {
+    this->setDebounceSeconds(1);
+    this->m_voltage = 6.0;
+    this->tick(1);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::SAFE_MODE);
+
+    // A failed read that happens to return a high value must not end LOW_BATTERY safe mode
+    this->m_voltage = 9.0;
+    this->m_voltageValid = Fw::Success::FAILURE;
+    this->tick(5);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::SAFE_MODE);
+    ASSERT_EVENTS_AutoSafeModeExit_SIZE(0);
+}
+
+void ModeManagerTester ::testDefaultModeParametersMatchFpp() {
+    const ModeManager::ModeParameters params = this->component.getModeParameters();
+    ASSERT_EQ(params.entryVoltage, ModeManager::DEFAULT_MODE_PARAMETERS.entryVoltage);
+    ASSERT_EQ(params.recoveryVoltage, ModeManager::DEFAULT_MODE_PARAMETERS.recoveryVoltage);
+    ASSERT_EQ(params.debounceSeconds, ModeManager::DEFAULT_MODE_PARAMETERS.debounceSeconds);
+    ASSERT_EQ(params.commLossSeconds, ModeManager::DEFAULT_MODE_PARAMETERS.commLossSeconds);
+    ASSERT_EVENTS_ModeParametersInvalid_SIZE(0);
+}
+
+void ModeManagerTester ::testEntryAtOrAboveRecoveryFallsBackToDefaults() {
+    // entry 8.5 V >= recovery 8.0 V would flap NORMAL <-> SAFE every debounce period
+    this->paramSet_SafeModeEntryVoltage(8.5f, Fw::ParamValid::VALID);
+    this->setDebounceSeconds(1);
+    this->m_voltage = 8.2;
+    this->tick(15);
+
+    // The defaults (6.7 V entry, 10 s debounce) hold instead, and the bad set is reported once
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
+    ASSERT_EVENTS_ModeParametersInvalid_SIZE(1);
+    ASSERT_EVENTS_ModeParametersInvalid(0, 8.5f, 8.0f, 1, ModeManager::DEFAULT_MODE_PARAMETERS.commLossSeconds);
+
+    // Only the voltage group falls back: a valid shortened COMM_LOSS_TIME still applies
+    this->paramSet_COMM_LOSS_TIME(Fw::TimeIntervalValue(20, 0), Fw::ParamValid::VALID);
+    this->component.loadParameters();
+    this->tick(5);
+    ASSERT_EVENTS_CommandLossDetected_SIZE(1);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::SAFE_MODE);
+    this->sendCmd_GET_SAFE_MODE_REASON(0, 1);
+    ASSERT_EVENTS_CurrentSafeModeReasonReading(0, Components::SafeModeReason::COMMAND_LOSS);
+    this->sendCmd_EXIT_SAFE_MODE(0, 2);
+
+    // The report is throttled to once until a valid set clears it; equal thresholds are invalid too
+    this->tick(5);
+    ASSERT_EVENTS_ModeParametersInvalid_SIZE(1);
+    this->paramSet_SafeModeEntryVoltage(6.7f, Fw::ParamValid::VALID);
+    this->component.loadParameters();
+    this->tick(1);
+    this->clearHistory();
+    this->paramSet_SafeModeEntryVoltage(8.0f, Fw::ParamValid::VALID);
+    this->component.loadParameters();
+    this->tick(1);
+    ASSERT_EVENTS_ModeParametersInvalid_SIZE(1);
+}
+
+void ModeManagerTester ::testZeroDebounceAndCommLossFallBackToDefaults() {
+    this->setDebounceSeconds(0);
+    this->m_voltage = 6.0;
+    this->tick(9);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
+    ASSERT_EVENTS_ModeParametersInvalid_SIZE(1);
+    this->tick(1);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::SAFE_MODE);
+
+    // A valid set clears the report; a zero COMM_LOSS_TIME is reported again and does not stop the watchdog,
+    // which with a 0 s timeout would happen on the first tick of every boot
+    this->setDebounceSeconds(10);
+    this->tick(1);
+    this->clearHistory();
+    this->paramSet_COMM_LOSS_TIME(Fw::TimeIntervalValue(0, 500000), Fw::ParamValid::VALID);
+    this->component.loadParameters();
+    this->tick(5);
+    ASSERT_from_stopWatchdog_SIZE(0);
+    ASSERT_EVENTS_CommandLossDetected_SIZE(0);
+    ASSERT_EVENTS_ModeParametersInvalid_SIZE(1);
 }
 
 void ModeManagerTester ::testPrepareForReboot() {
@@ -711,8 +841,9 @@ void ModeManagerTester ::testRestoreCorruptReasonValue() {
 // Handler overrides for typed from ports
 // ----------------------------------------------------------------------
 
-F64 ModeManagerTester ::from_voltageGet_handler(FwIndexType portNum) {
-    this->pushFromPortEntry_voltageGet();
+F64 ModeManagerTester ::from_voltageGet_handler(FwIndexType portNum, Fw::Success& valid) {
+    this->pushFromPortEntry_voltageGet(valid);
+    valid = this->m_voltageValid;
     return this->m_voltage;
 }
 

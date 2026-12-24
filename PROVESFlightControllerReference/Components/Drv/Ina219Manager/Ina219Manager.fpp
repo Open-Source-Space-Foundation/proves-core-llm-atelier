@@ -1,21 +1,24 @@
 module Drv {
-    port VoltageGet -> F64
+    @ Read a voltage in volts. valid is FAILURE when the device could not be read; the value is then 0
+    port VoltageGet(ref valid: Fw.Success) -> F64
     port CurrentGet -> F64
     port PowerGet -> F64
 }
 
 module Drv {
     @ Manager for Ina219 device
+    @ Ports and commands are guarded: the Zephyr INA219 driver has no lock and the rate group and
+    @ command dispatcher both read the device
     passive component Ina219Manager {
         # Ports
         @ Port to read the voltage in volts
-        sync input port voltageGet: VoltageGet
+        guarded input port voltageGet: VoltageGet
 
         @ Port to read the current in amps
-        sync input port currentGet: CurrentGet
+        guarded input port currentGet: CurrentGet
 
         @ Port to read the power in watts
-        sync input port powerGet: PowerGet
+        guarded input port powerGet: PowerGet
 
         # Telemetry channels
 
@@ -31,6 +34,9 @@ module Drv {
         @ Event for reporting INA219 not ready error
         event DeviceNotReady() severity warning high format "INA219 device not ready" throttle 5
 
+        @ Event for reporting a failed sample fetch or channel read
+        event ReadFailed(status: I32) severity warning low format "INA219 read failed with status {}" throttle 5
+
         @ Event for reporting voltage reading
         event VoltageReading(voltage: F64) severity activity low format "Voltage: {} V"
 
@@ -43,13 +49,13 @@ module Drv {
         # Commands
 
         @ Command to get voltage reading
-        sync command GetVoltage
+        guarded command GetVoltage
 
         @ Command to get current reading
-        sync command GetCurrent
+        guarded command GetCurrent
 
         @ Command to get power reading
-        sync command GetPower
+        guarded command GetPower
 
         ###############################################################################
         # Standard AC Ports: Required for Channels, Events, Commands, and Parameters  #
