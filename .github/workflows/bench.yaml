@@ -119,17 +119,9 @@ jobs:
       - name: Bootstrap GDS
         uses: ./.github/actions/bootstrap-gds
 
-      - name: Repeat the detumble and DRV2605 tests five times (scratch branch)
+      - name: Idle with faces on (scratch branch)
         run: |
-          fails=0
-          for i in 1 2 3 4 5; do
-            echo "=== REPEAT $i on $RUNNER_NAME at $(date -u +%T) ==="
-            make test-integration detumble_manager drv2605 PYTEST_ARGS="-rA" 2>&1 | tee -a repeat.log; [ "${PIPESTATUS[0]}" -eq 0 ] || fails=$((fails+1))
-          done
-          echo "=== REPEATS FAILED: $fails of 5 on $RUNNER_NAME ==="
-          echo "=== UnintendedRebootDetected lines in test output: $(grep -c UnintendedRebootDetected repeat.log || true) ==="
-          grep -h UnintendedRebootDetected gds.log gds-bootstrap.log 2>/dev/null | tail -20 || true
-          test "$fails" -eq 0
+          make test-integration TEST=face1_idle_probe_test.py PYTEST_ARGS="-s -rA"
 
       - name: Format Filesystem
         if: always()
