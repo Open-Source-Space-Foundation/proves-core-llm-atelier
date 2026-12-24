@@ -2,6 +2,10 @@
 
 This directory contains development and analysis tools for the PROVES Core Reference project.
 
+## Agent Metrics
+
+`agent_metrics.py` measures the agent review loop from GitHub: ticket to merge time, review rounds per PR, and findings per round by severity, category and outcome, and agent cost per PR. `check` gates one PR on its review ledger. See `docs/agents/review-record.md`.
+
 ## Data Budget Tool
 
 The Data Budget Tool (`data_budget.py`) analyzes F Prime telemetry definitions to calculate the serialized byte size of telemetry channels and packets.

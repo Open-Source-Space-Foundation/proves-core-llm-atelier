@@ -1,0 +1,158 @@
+"""Tests for tools/agent_metrics.py: the ledger format and the numbers built from it."""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from agent_metrics import (  # noqa: E402
+    PullMetrics,
+    apply_costs,
+    build_rounds,
+    find_ticket,
+    parse_cost,
+    parse_record,
+    summarize,
+)
+
+ROUND_1 = """VERDICT: changes requested
+
+Prose for the human reader.
+
+<!-- agent-review
+{"findings": [
+  {"id": "B1", "severity": "blocking", "category": "bug"},
+  {"id": "N1", "severity": "non-blocking", "category": "style"},
+  {"id": "N2", "severity": "non-blocking", "category": "test-gap"}
+]}
+-->
+"""
+
+ROUND_2 = """<!-- agent-review
+{"findings": [], "resolved": {"B1": "fixed", "N1": "rejected", "N2": "fixed"}}
+-->"""
+
+# PR 8's round 1 review, written before the ledger existed.
+LEGACY = "VERDICT: CHANGES REQUESTED (1 blocking, 3 non-blocking)\n\nIndependent review, round 1"
+
+
+def pull(number, rounds, merged="2026-12-18T17:41:43Z"):
+    return PullMetrics(
+        number=number,
+        title="t",
+        created_at="2026-12-18T16:53:33Z",
+        merged_at=merged,
+        ticket="",
+        ticket_opened_at="2026-12-18T16:36:50Z",
+        ticket_source="marker",
+        rounds=rounds,
+    )
+
+
+def records(*bodies):
+    return [
+        {"at": f"2026-12-18T17:0{i}:00Z", "commit": f"c{i}", "body": b}
+        for i, b in enumerate(bodies)
+    ]
+
+
+def test_ledger_record_reads_findings_and_outcomes():
+    findings, resolved = parse_record(ROUND_1)
+    assert [(f.id, f.severity, f.category) for f in findings] == [
+        ("B1", "blocking", "bug"),
+        ("N1", "non-blocking", "style"),
+        ("N2", "non-blocking", "test-gap"),
+    ]
+    assert parse_record(ROUND_2) == (
+        (),
+        (("B1", "fixed"), ("N1", "rejected"), ("N2", "fixed")),
+    )
+
+
+def test_legacy_verdict_counts_findings_without_categories():
+    findings, _ = parse_record(LEGACY)
+    assert [f.severity for f in findings].count("blocking") == 1
+    assert [f.severity for f in findings].count("non-blocking") == 3
+    assert {f.category for f in findings} == {"unclassified"}
+
+
+def test_ordinary_comment_is_not_a_round():
+    assert parse_record("Loop timing log (UTC)\n- 16:36:50 start") is None
+    assert parse_record("The VERDICT: is mentioned mid-line") is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<!-- agent-review {"findings": [{"severity": "major", "category": "bug"}]} -->',
+        '<!-- agent-review {"findings": [{"severity": "blocking", "category": "vibes"}]} -->',
+        '<!-- agent-review {"findings": [], "resolved": {"B1": "ignored"}} -->',
+        '<!-- agent-review {"findings": [} -->',
+    ],
+)
+def test_malformed_ledger_fails_loudly(body):
+    with pytest.raises(ValueError):  # json.JSONDecodeError is a ValueError
+        parse_record(body)
+
+
+def test_rounds_follow_time_and_skip_other_comments():
+    # Fed newest first: order comes from the timestamps, not the list.
+    rounds = build_rounds(records(ROUND_1, "chatter", ROUND_2)[::-1])
+    assert [r.number for r in rounds] == [1, 2]
+    assert rounds[0].blocking == 1 and rounds[1].blocking == 0
+    assert pull(8, rounds).rounds_to_pass == 2
+
+
+def test_summary_reports_pass_rates_findings_and_outcomes():
+    two_rounds = pull(8, build_rounds(records(ROUND_1, ROUND_2)))
+    one_round = pull(9, build_rounds(records(ROUND_2)))
+    open_pr = pull(10, build_rounds(records(ROUND_1)), merged=None)
+    unreviewed = pull(11, [])
+    summary = summarize([two_rounds, one_round, open_pr, unreviewed])
+
+    assert summary["reviewed_prs"] == 3
+    assert summary["merged_reviewed_prs"] == 2
+    assert summary["merged_after_at_most_n_rounds_pct"] == {
+        "round_1": 50.0,
+        "round_2": 100.0,
+        "round_3": 100.0,
+    }
+    first = summary["findings_by_round"]["1"]
+    assert first["severity"] == {"blocking": 2, "non-blocking": 4}
+    assert first["category"] == {"bug": 2, "style": 2, "test-gap": 2}
+    # Outcomes land on the round that raised the finding. PR 9's round 1 resolves
+    # ids it never raised, so they count nowhere.
+    assert first["outcome"] == {"fixed": 2, "rejected": 1}
+    assert summary["median_ticket_to_merge_h"] == 1.08
+
+
+def test_ticket_from_marker_or_closing_keyword():
+    marker = '<!-- agent-ticket {"id": "B05", "opened": "2026-12-24T07:00:00Z"} -->'
+    assert find_ticket(marker) == ("B05", None, "2026-12-24T07:00:00Z")
+    assert find_ticket("Fixes #42 and more") == ("#42", 42, None)
+    assert find_ticket("no ticket") == ("", None, None)
+
+
+def test_cost_keeps_latest_record_per_session_and_sums_sessions():
+    pr = pull(14, build_rounds(records(ROUND_1, ROUND_2)))
+    apply_costs(
+        pr,
+        records(
+            '<!-- agent-cost {"session": "s1", "role": "fixer", "usd": 4.0} -->',
+            '<!-- agent-cost {"session": "s2", "role": "reviewer", "usd": 1.5} -->',
+            '<!-- agent-cost {"session": "s1", "role": "fixer", "usd": 6.25} -->',
+        ),
+    )
+    assert pr.cost_usd == 7.75
+    summary = summarize([pr, pull(15, build_rounds(records(ROUND_2)))])
+    assert summary["costed_prs"] == 1
+    assert summary["median_cost_usd"] == 7.75
+    assert summary["cost_usd_by_role"] == {"fixer": 6.25, "reviewer": 1.5}
+
+
+def test_cost_record_needs_a_known_role():
+    assert parse_cost("no record") is None
+    with pytest.raises(ValueError):
+        parse_cost('<!-- agent-cost {"session": "s", "role": "boss", "usd": 1} -->')

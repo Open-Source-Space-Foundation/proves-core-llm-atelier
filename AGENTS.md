@@ -695,6 +695,10 @@ GitHub Issues on `open-source-space-foundation/proves-core-reference` (always pa
 
 Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
 
+### Review ledger
+
+Every review round on an agent fix PR ends with an `agent-review` record that `tools/agent_metrics.py` reads. See `docs/agents/review-record.md`.
+
 ### Domain docs
 
 Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root (created lazily). See `docs/agents/domain.md`.
