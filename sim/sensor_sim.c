@@ -51,6 +51,8 @@ struct sensor_sim_config {
 
 struct sensor_sim_data {
     int64_t values[SIM_QUANTITIES][3];
+    /* Set by a "fetch-error" line: every fetch fails like an I2C NACK while the line stays. */
+    bool fetch_error;
 };
 
 static void sensor_sim_set_defaults(const struct sensor_sim_config* cfg, struct sensor_sim_data* data) {
@@ -59,10 +61,15 @@ static void sensor_sim_set_defaults(const struct sensor_sim_config* cfg, struct 
             data->values[q][a] = cfg->defaults[q][a];
         }
     }
+    data->fetch_error = false;
 }
 
-/* One "<quantity> <value>..." line, values in SI units (m/s^2, rad/s, gauss, degrees C, V, A). */
+/* One "<quantity> <value>..." line, values in SI units (m/s^2, rad/s, gauss, degrees C, V, A), or "fetch-error". */
 static void sensor_sim_parse_line(char* line, struct sensor_sim_data* data) {
+    if (strcmp(line, "fetch-error") == 0) {
+        data->fetch_error = true;
+        return;
+    }
     for (int q = 0; q < SIM_QUANTITIES; q++) {
         size_t len = strlen(sensor_sim_quantities[q].name);
 
@@ -122,9 +129,17 @@ static int sensor_sim_init(const struct device* dev) {
     return 0;
 }
 
+/* A failed fetch keeps the last sample, as the LIS2MDL driver does. The LSM6DSO driver leaves garbage instead. */
 static int sensor_sim_sample_fetch(const struct device* dev, enum sensor_channel chan) {
+    struct sensor_sim_data* data = dev->data;
+    struct sensor_sim_data next = *data;
+
     ARG_UNUSED(chan);
-    sensor_sim_read_file(dev->config, dev->data);
+    sensor_sim_read_file(dev->config, &next);
+    if (next.fetch_error) {
+        return -EIO;
+    }
+    *data = next;
     return 0;
 }
 
