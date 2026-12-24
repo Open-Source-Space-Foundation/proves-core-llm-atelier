@@ -17,7 +17,7 @@ SafeModeReason Test Coverage:
 | NONE             | 0     | test_safe_01, 03        | ✅ Automated                    |
 | LOW_BATTERY      | 1     | test_safe_12, 13        | ✅ Automated (05/06 manual)     |
 | SYSTEM_FAULT     | 2     | test_safe_07            | ⏸️ Manual (power cycle)         |
-| GROUND_COMMAND   | 3     | test_safe_02, 04, 10    | ✅ Automated (10: slow, reboot) |
+| GROUND_COMMAND   | 3     | test_safe_02, 04, 10, 15| ✅ Automated (10: slow, reboot) |
 | EXTERNAL_REQUEST | 4     | N/A                     | ❌ Internal port only           |
 | LORA             | 5     | N/A                     | ❌ Internal port only           |
 | COMMAND_LOSS     | 6     | test_safe_09            | ✅ Automated (slow, reboot)     |
@@ -26,8 +26,9 @@ Note: EXTERNAL_REQUEST is triggered via forceSafeMode port (used by other compon
       LORA is triggered by LoRa driver when communication timeout/fault occurs.
       These cannot be tested via ground commands in integration tests.
 
-Total: 12 tests (8 automated, 4 manual). test_safe_12 and 13 drive LOW_BATTERY from the live INA219
+Total: 13 tests (9 automated, 4 manual). test_safe_12 and 13 drive LOW_BATTERY from the live INA219
 reading by moving the thresholds around it, so they need no voltage control.
+test_safe_15 checks that EXIT_SAFE_MODE powers the faces and not the payloads.
 
 SafeModeReason enum values: NONE=0, LOW_BATTERY=1, SYSTEM_FAULT=2, GROUND_COMMAND=3, EXTERNAL_REQUEST=4, LORA=5, COMMAND_LOSS=6
 Mode enum values: SAFE_MODE=1, NORMAL=2
@@ -268,6 +269,57 @@ def test_safe_03_exit_clears_reason(fprime_test_api: IntegrationTestAPI, start_g
 
     assert SAFE_MODE_REASON_NONE in str(reason).upper(), (
         f"Safe mode reason should be NONE after exit, got {reason}"
+    )
+
+
+FACE_LOAD_SWITCHES = [
+    f"ReferenceDeployment.face{n}LoadSwitch" for n in (0, 1, 2, 3, 4, 5)
+]
+PAYLOAD_LOAD_SWITCHES = [
+    "ReferenceDeployment.payloadPowerLoadSwitch",
+    "ReferenceDeployment.payloadBatteryLoadSwitch",
+]
+
+
+def get_load_switch_states(
+    fprime_test_api: IntegrationTestAPI, switches: list[str]
+) -> dict[str, str]:
+    """Read each switch's GPIO state with GET_IS_ON"""
+    states = {}
+    for switch in switches:
+        fprime_test_api.clear_histories()
+        proves_send_and_assert_command(fprime_test_api, f"{switch}.GET_IS_ON")
+        event: EventData = fprime_test_api.assert_event(f"{switch}.IsOn", timeout=5)
+        states[switch] = event.args[0].val
+    return states
+
+
+def test_safe_15_exit_safe_mode_powers_faces_not_payloads(
+    fprime_test_api: IntegrationTestAPI, start_gds
+):
+    """
+    MM0005/MM0006: safe mode turns every load switch off, and EXIT_SAFE_MODE turns
+    the six faces back on while both payload switches stay off.
+    """
+    proves_send_and_assert_command(fprime_test_api, f"{component}.FORCE_SAFE_MODE")
+    switches = FACE_LOAD_SWITCHES + PAYLOAD_LOAD_SWITCHES
+    in_safe_mode = get_load_switch_states(fprime_test_api, switches)
+    assert in_safe_mode == dict.fromkeys(switches, "OFF"), (
+        f"Safe mode should turn every load switch off, got {in_safe_mode}"
+    )
+
+    proves_send_and_assert_command(
+        fprime_test_api,
+        f"{component}.EXIT_SAFE_MODE",
+        events=[f"{component}.ExitingSafeMode"],
+    )
+
+    after_exit = get_load_switch_states(fprime_test_api, switches)
+    expected = dict.fromkeys(FACE_LOAD_SWITCHES, "ON") | dict.fromkeys(
+        PAYLOAD_LOAD_SWITCHES, "OFF"
+    )
+    assert after_exit == expected, (
+        f"EXIT_SAFE_MODE should power the faces and leave payloads off, got {after_exit}"
     )
 
 

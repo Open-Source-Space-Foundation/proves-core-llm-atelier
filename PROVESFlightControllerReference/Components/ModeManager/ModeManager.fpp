@@ -70,8 +70,9 @@ module Components {
         @ Passthrough of safeModeSeq.seqDone for listeners that also need completion status
         output port sequenceDoneNotify: Fw.CmdResponse
 
-        @ Ports to turn on LoadSwitch instances (6 face switches + 2 payload switches)
-        output port loadSwitchTurnOn: [8] Fw.Signal
+        @ Ports to turn on the 6 face LoadSwitch instances on safe-mode exit (MM0006).
+        @ Payload switches have no turn-on port: ModeManager never powers a payload.
+        output port loadSwitchTurnOn: [6] Fw.Signal
 
         @ Ports to turn off LoadSwitch instances (6 face switches + 2 payload switches)
         output port loadSwitchTurnOff: [8] Fw.Signal

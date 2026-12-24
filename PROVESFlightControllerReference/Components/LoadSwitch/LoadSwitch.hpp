@@ -9,9 +9,6 @@
 
 #include "PROVESFlightControllerReference/Components/LoadSwitch/LoadSwitchComponentAc.hpp"
 
-// Forward declare Zephyr types to avoid header conflicts
-struct device;
-
 namespace Components {
 
 class LoadSwitch final : public LoadSwitchComponentBase {
@@ -59,12 +56,18 @@ class LoadSwitch final : public LoadSwitchComponentBase {
     // Private helper methods
     // ----------------------------------------------------------------------
 
-    //! Set the load switch state (common implementation for commands and ports)
-    void setLoadSwitchState(Fw::On state  //!< The desired state (ON or OFF)
+    //! Drive the switch to the requested state. The pin is written every time, so a failed or wrong read never
+    //! turns a TURN_OFF into a no-op. FAILURE only when the GPIO write fails.
+    Fw::Success setLoadSwitchState(Fw::On state  //!< The desired state (ON or OFF)
     );
 
-    //! Get current load switch state
-    Fw::On getLoadSwitchState();  //<! Get the current state (ON or OFF)
+    //! Write the pin; false (after a StateWriteFailed event) when the GPIO write fails
+    bool driveGpio(Fw::Logic level  //!< The level to write
+    );
+
+    //! Read the switch state; FAILURE (after a StateReadFailed event) when the GPIO read fails
+    Fw::Success getLoadSwitchState(Fw::On& state  //!< The current state (ON or OFF)
+    );
 };
 
 }  // namespace Components
