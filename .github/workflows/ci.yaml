@@ -1,14 +1,19 @@
 name: ci
 
-# One workflow so the firmware is built once and every job downloads the same
-# artifacts. Jobs without a `needs:` link run in parallel, each on its own
-# runner: `integration-uart` and `integration-radio` both wait only on `build`
-# and land on separate `integration` machines when two are free.
+# Every job here answers a pull request within minutes and needs no bench
+# hardware: the simulator (`sitl`) runs the integration tests. The tests on the
+# bench boards live in bench.yaml, which runs when a `batch/**` branch goes to
+# main, on pushes to main and on pull requests labelled `test-bench`.
+#
+# A PR into any branch runs these jobs, so a fix aimed at a batch branch gets
+# the same answer as one aimed at main. A push to a batch branch (a fix landing
+# on it) runs them again on the combined batch, the 32-bit sim included.
 on:
   pull_request:
   push:
     branches:
       - main
+      - batch/**
 
 # The integration jobs only read the repository; artifact up/download uses the
 # per-run artifact scope, not contents: write.
@@ -19,6 +24,11 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+
+# Fetch only the pinned submodule and west module commits, not their history.
+env:
+  SUBMODULE_FLAGS: --depth 1 --jobs 8
+  WEST_UPDATE_FLAGS: --narrow -o=--depth=1
 
 jobs:
   # Classifies the change so the build and test jobs can skip docs-only PRs.
@@ -78,27 +88,88 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - name: Download bin tools
+      # The unit tests build against googletest alone, which F Prime carries.
+      - name: Fetch googletest
         run: |
-          make download-bin
-
-      - name: Setup submodules
-        run: |
-          make submodules
+          git submodule update --init --depth 1 lib/fprime
+          git -C lib/fprime submodule update --init --depth 1 googletest
 
       - name: Install lib dependencies
         run: |
-          sudo apt update
-          sudo apt install -y libmbedtls-dev
+          sudo apt-get update
+          sudo apt-get install -y libmbedtls-dev ccache
+
+      - id: ccache
+        uses: ./.github/actions/ccache-restore
+        with:
+          name: unit-test
 
       - name: Run Unit Tests
         run: |
           make test-unit
 
-  # Uses no secrets: the build generates a throwaway authentication key.
+      - uses: ./.github/actions/ccache-save
+        with:
+          key: ${{ steps.ccache.outputs.key }}
+          cache-hit: ${{ steps.ccache.outputs.cache-hit }}
+
+  # The simulator runs the integration tests. Uses no secrets: the build
+  # generates a throwaway authentication key.
+  # Runs on the Pi 500's `sim` runner, which keeps its checkout and build between
+  # runs, so a pull request rebuilds only what it changed. arm64 builds the
+  # 64-bit sim; `sitl-32bit` covers the 32-bit one after a merge.
   sitl:
     needs: changes
     if: always() && needs.changes.outputs.docs-only != 'true'
+    runs-on: [self-hosted, sim]
+    timeout-minutes: 30
+    env:
+      ZEPHYR_TOOLCHAIN_VARIANT: host
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          clean: false
+
+      # A cancelled run can leave its sim and GDS up, and they hold the next run's
+      # ports. The runner empties RUNNER_TEMP, so their pid files are gone. This
+      # runner's user runs nothing else.
+      - name: Stop an earlier run's sims
+        run: |
+          pkill -u "$(id -u)" -f pcr-native_sim.exe || true
+          pkill -u "$(id -u)" -f fprime-gds || true
+          rm -rf logs
+
+      - name: Set up
+        run: |
+          make sim-setup
+
+      # A kept build can go stale in ways ninja does not see, such as a removed
+      # source file. A failed build is tried once more from scratch.
+      - name: Build native_sim
+        run: |
+          make sim-build || { rm -rf build-fprime-native_sim build-artifacts-sim && make sim-build; }
+
+      - uses: ./.github/actions/sitl-tests
+
+      - name: Upload SITL logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sitl-logs
+          path: |
+            ${{ runner.temp }}/sitl/*.log
+            ${{ runner.temp }}/sitl-smoke/*.log
+            ${{ runner.temp }}/ops-day/*.log
+            logs
+            !logs/**/*.xlsx
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # native_sim proper is a 32-bit x86 build, the flight controller's word size.
+  # A hosted runner builds it from scratch, so it runs once a change is on main.
+  sitl-32bit:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -111,7 +182,7 @@ jobs:
       - name: Install 32-bit host toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-multilib g++-multilib
+          sudo apt-get install -y gcc-multilib g++-multilib ccache
 
       - id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -136,43 +207,28 @@ jobs:
             lib/zephyr-workspace/modules
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
+      - id: ccache
+        uses: ./.github/actions/ccache-restore
+        with:
+          name: sitl
+          cmake-launcher: "false"
+
       - name: Build native_sim
         run: |
           make sim-build
 
-      - name: Ops contract
-        run: |
-          make ops-contract-check OPS_CONTRACT_DICTIONARY=build-artifacts-sim/zephyr/fprime-zephyr-deployment/dict/ReferenceDeploymentTopologyDictionary.json
+      - uses: ./.github/actions/ccache-save
+        with:
+          key: ${{ steps.ccache.outputs.key }}
+          cache-hit: ${{ steps.ccache.outputs.cache-hit }}
 
-      - name: SITL ops day
-        run: |
-          sim/run-sil.sh "$RUNNER_TEMP/ops-day" 3600
-          make sim-ops-day SIM_RUN="$RUNNER_TEMP/ops-day" PYTEST_ARGS="-rA"
-
-      - name: Stop ops-day sim
-        if: always()
-        run: |
-          sim/stop-sil.sh "$RUNNER_TEMP/ops-day"
-
-      - name: SITL smoke
-        run: |
-          sim/smoke.sh "$RUNNER_TEMP/sitl-smoke"
-
-      - name: SITL integration tests
-        run: |
-          sim/run-sil.sh "$RUNNER_TEMP/sitl" 7200
-          make sim-test SIM_RUN="$RUNNER_TEMP/sitl" PYTEST_ARGS="--bare-flight-controler-board --with-watchdog-jumper -rA"
-
-      - name: Stop sim and GDS
-        if: always()
-        run: |
-          sim/stop-sil.sh "$RUNNER_TEMP/sitl"
+      - uses: ./.github/actions/sitl-tests
 
       - name: Upload SITL logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: sitl-logs
+          name: sitl-32bit-logs
           path: |
             ${{ runner.temp }}/sitl/*.log
             ${{ runner.temp }}/sitl-smoke/*.log
@@ -213,12 +269,22 @@ jobs:
 
       - name: Install lib dependencies
         run: |
-          sudo apt update
-          sudo apt install -y libmbedtls-dev
+          sudo apt-get update
+          sudo apt-get install -y libmbedtls-dev ccache
+
+      - id: ccache
+        uses: ./.github/actions/ccache-restore
+        with:
+          name: fprime-ut
 
       - name: Run F Prime Component UTs
         run: |
           make test-fprime-ut
+
+      - uses: ./.github/actions/ccache-save
+        with:
+          key: ${{ steps.ccache.outputs.key }}
+          cache-hit: ${{ steps.ccache.outputs.cache-hit }}
 
   build:
     needs: changes
@@ -226,6 +292,12 @@ jobs:
     runs-on: deathstar
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          clean: false
+
+      - name: Clean the workspace, keeping the Zephyr modules
+        run: |
+          tools/ci/clean-workspace.sh
 
       - name: Build Firmware
         uses: ./.github/actions/build-firmware
@@ -243,367 +315,6 @@ jobs:
             build-artifacts/zephyr/fprime-zephyr-deployment
             yamcs/yamcs-data/mdb/fprime.xtce.xml
           retention-days: 30
-
-      - uses: ./.github/actions/remove-auth-key
-        if: always()
-
-  integration-uart:
-    needs: [changes, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.docs-only != 'true' }}
-    runs-on:
-      - integration
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - name: Prepare integration runner
-        uses: ./.github/actions/integration-prepare
-        with:
-          auth-key: ${{ secrets.AUTH_KEY }}
-
-      - name: Bootstrap GDS
-        uses: ./.github/actions/bootstrap-gds
-
-      - name: Run UART Integration Tests
-        run: |
-          make test-integration
-
-      - name: Format Filesystem
-        if: always()
-        run: |
-          make test-integration FILTER=format_filesystem
-
-      - name: Upload GDS logs
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: gds-log-uart
-          path: |
-            gds-bootstrap.log
-            gds.log
-            logs
-            !logs/**/*.xlsx
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Kill GDS
-        if: always()
-        run: |
-          echo "=== python procs BEFORE kill ==="
-          ps -eo pid,ppid,etimes,args | grep -iE "python|pytest" | grep -v grep || true
-          [ -f server.pid ] && kill $(cat server.pid) || true
-          # Release /dev/ttyBOARD so the YAMCS adapter can open it next.
-          ./tools/ci/kill-ci-processes.sh
-          fuser -k /dev/ttyBOARD 2>/dev/null || true
-          sleep 2
-          echo "=== python procs AFTER kill ==="
-          ps -eo pid,ppid,etimes,args | grep -iE "python|pytest" | grep -v grep || true
-          echo "Holders of /dev/ttyBOARD after kill (should be empty):"
-          lsof /dev/ttyBOARD || true
-
-      - name: Power-Cycle Satellite Before YAMCS
-        if: always()
-        run: |
-          # The GDS phase can leave the board's uplink deframer holding a
-          # partial TC frame (killing the GDS mid-write leaves the
-          # FrameAccumulator waiting for bytes that never arrive, and the
-          # detector consumes subsequent YAMCS commands silently). A power
-          # cycle clears all board-side latent state so the YAMCS phase
-          # starts from a known-good boot, mirroring manual bench testing
-          # where YAMCS-first-after-boot always round-trips.
-          ./tools/ci/psu off
-          sleep 3
-          ./tools/ci/psu on
-          # Wait for the CDC ACM device to re-enumerate as /dev/ttyBOARD.
-          for i in $(seq 1 30); do
-            [ -e /dev/ttyBOARD ] && { echo "/dev/ttyBOARD back after ${i}s"; break; }
-            sleep 1
-          done
-          [ -e /dev/ttyBOARD ] || { echo "ERROR: /dev/ttyBOARD did not re-enumerate"; exit 1; }
-          # Give the FSW a moment to finish booting before the adapter opens the port.
-          sleep 5
-
-      - name: Restore MDB to expected path
-        run: ./tools/ci/restore-yamcs-mdb.sh
-
-      - name: Set up Java 17 for YAMCS
-        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Start YAMCS Stack
-        env:
-          PYTHONUNBUFFERED: "1"
-        run: |
-          # SPACECRAFT_ID=67 matches the override applied by `make
-          # make-ci-spacecraft-id` in the build job so the adapter syncs on
-          # the same TM frame header the FSW is emitting.
-          #
-          # setsid puts `make yamcs` in its own process group so teardown
-          # can signal the whole group (JVM, fprime-yamcs-events,
-          # proves_adapter.py) -- killing the wrapper PID alone would orphan
-          # the long-lived children and leak /dev/ttyBOARD between jobs.
-          setsid bash -c 'PYTHONUNBUFFERED=1 exec make yamcs UART_DEVICE=/dev/ttyBOARD SPACECRAFT_ID=67' > yamcs.log 2>&1 &
-          pgid=$!
-          echo "$pgid" > yamcs.pid
-
-      - name: Wait for YAMCS HTTP API
-        run: |
-          for i in $(seq 1 180); do
-            if curl -fsS http://localhost:8090/api/instances >/dev/null 2>&1; then
-              echo "YAMCS up after ${i}s"
-              break
-            fi
-            sleep 1
-            if [ $i -eq 180 ]; then
-              echo "ERROR: YAMCS did not respond on :8090 within 180s"
-              tail -200 yamcs.log || true
-              exit 1
-            fi
-          done
-
-      - name: Wait for fprime-yamcs-events bridge subscribe
-        run: |
-          # Fuzzy match -- readiness signal is emitted by fprime-yamcs-events
-          # at startup; pattern is loose so capitalization / punctuation
-          # tweaks upstream don't silently fail this gate.
-          for i in $(seq 1 60); do
-            if grep -iqE 'subscrib.*tm_realtime' yamcs.log 2>/dev/null; then
-              echo "Events bridge subscribed after ${i}s"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "ERROR: fprime-yamcs-events bridge did not subscribe within 60s"
-          tail -200 yamcs.log || true
-          exit 1
-
-      - name: Run YAMCS Round-Trip Test
-        run: |
-          make test-yamcs
-
-      - name: Dump YAMCS log on failure
-        if: failure()
-        run: |
-          echo "===== yamcs.log (tail 1500) ====="
-          tail -1500 yamcs.log || true
-          echo "===== lsof /dev/ttyBOARD ====="
-          lsof /dev/ttyBOARD || true
-
-      - name: Dump YAMCS archive diagnostics on failure
-        if: failure()
-        run: |
-          # Discriminate uplink-dead vs downlink/decode-dead:
-          # if CommandsDispatched grew during the test, the board received and
-          # executed the NO_OPs and the fault is in the TM/event path; if it
-          # never updated, the uplink died before the command dispatcher.
-          echo "===== packets received by YAMCS (last 50) ====="
-          curl -fsS "http://localhost:8090/api/archive/fprime-project/packets?limit=50&order=desc" || true
-          echo ""
-          echo "===== CommandsDispatched parameter samples ====="
-          curl -fsS "http://localhost:8090/api/archive/fprime-project/parameters/ReferenceDeployment_ReferenceDeployment/CdhCore/cmdDisp/CommandsDispatched/samples" || true
-          echo ""
-          echo "===== data link stats ====="
-          curl -fsS "http://localhost:8090/api/links/fprime-project" || true
-          echo ""
-          echo "===== YAMCS events (last 50) ====="
-          curl -fsS "http://localhost:8090/api/archive/fprime-project/events?limit=50&order=desc" || true
-
-      - name: Stop YAMCS Stack
-        if: always()
-        run: |
-          # yamcs.pid contains the process-group leader PID from `setsid`,
-          # so kill the whole group to take JVM/events/adapter children with it.
-          pgid=$(cat yamcs.pid 2>/dev/null || true)
-          if [ -n "$pgid" ]; then
-            kill -TERM -- "-$pgid" 2>/dev/null || true
-            sleep 2
-            kill -KILL -- "-$pgid" 2>/dev/null || true
-          fi
-          make yamcs-stop || true
-
-      - name: Upload YAMCS log
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: yamcs-log
-          path: yamcs.log
-          retention-days: 7
-
-      - name: Power Off Satellite
-        if: always()
-        run: |
-          ./tools/ci/psu off
-
-      - uses: ./.github/actions/remove-auth-key
-        if: always()
-
-  # Drop the `integration-radio` label from a runner to take its bench out of radio tests.
-  integration-radio:
-    needs: [changes, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.docs-only != 'true' }}
-    runs-on:
-      - integration
-      - integration-radio
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - name: Prepare integration runner
-        uses: ./.github/actions/integration-prepare
-        with:
-          auth-key: ${{ secrets.AUTH_KEY }}
-          ci-spacecraft-id: "false"
-
-      - name: Detect Zephyr UART TTY
-        uses: ./.github/actions/detect-board-tty
-
-      - name: Bootstrap Sequence Number over UART
-        run: |
-          # DIVIDER_PRM_SET and lora.TRANSMIT both pass through the authentication
-          # router and require the GDS-side sequence number to match FSW. On a
-          # fresh boot the seq number is unsynced, so the LoRa bootstrap commands
-          # would silently fail auth and never enable the radio. Run the sync
-          # test over UART first to align the local sequence_number.bin used by
-          # the framer plugin, then the LoRa GDS that follows can authenticate.
-          # Tracked by #400: long-term, make radio bootstrap commands auth-exempt
-          # (or align seq-number out-of-band over RF) so this UART pre-step can go away.
-          ./tools/ci/kill-ci-processes.sh
-          nohup make gds-integration UART_DEVICE="$UART_DEVICE" > gds-bootstrap.log 2>&1 &
-          BOOTSTRAP_GDS_PID=$!
-          echo $BOOTSTRAP_GDS_PID > server-bootstrap.pid
-          sleep 5
-          # Sync against the LoRa deframer instance: the radio traffic that
-          # follows is validated by it, not by the UART instance this
-          # bootstrap link talks through.
-          make test-integration FILTER=sync_sequence_number PYTEST_ARGS=--sync-deframer=lora
-          make test-integration FILTER=format_filesystem
-          kill $BOOTSTRAP_GDS_PID 2>/dev/null || true
-          rm -f server-bootstrap.pid
-
-      - name: Power-Cycle Satellite
-        run: |
-          ./tools/ci/kill-ci-processes.sh
-          ./tools/ci/psu cycle
-
-      - name: Detect Zephyr UART TTY
-        uses: ./.github/actions/detect-board-tty
-
-      - name: Sync Sequence Number over UART
-        run: |
-          nohup make gds-integration UART_DEVICE="$UART_DEVICE" > gds-sync.log 2>&1 &
-          BOOTSTRAP_GDS_PID=$!
-          echo $BOOTSTRAP_GDS_PID > server-bootstrap.pid
-          sleep 5
-          make test-integration FILTER=sync_sequence_number PYTEST_ARGS=--sync-deframer=lora
-          kill $BOOTSTRAP_GDS_PID 2>/dev/null || true
-          rm -f server-bootstrap.pid
-
-      - name: Detect LoRa Passthrough TTY
-        run: |
-          # Find the non-Zephyr USB device's CDC data interface (CircuitPython
-          # passthrough board, v5d hardware reused as ground-side LoRa receiver
-          # — not the v5e flight board). Heuristic: skip the Zephyr VID:PID and
-          # prefer interfaces whose iInterface descriptor contains "cdc2" or "data"
-          # (CircuitPython names the data CDC "CircuitPython CDC2 *"). Falls
-          # back to the last seen non-Zephyr CDC ACM tty when no name matches;
-          # the smoke test asserts binary traffic to catch a wrong pick.
-          PASSTHROUGH_TTY=""
-          FALLBACK_TTY=""
-          echo "=== USB CDC ACM candidates (non-Zephyr) ==="
-          for d in /sys/bus/usb/devices/*/idVendor; do
-            v=$(cat "$d" 2>/dev/null)
-            p=$(cat "${d%idVendor}idProduct" 2>/dev/null)
-            [ "$v" = "0028" ] && [ "$p" = "000f" ] && continue
-            path=${d%/idVendor}
-            prod=$(cat "$path/product" 2>/dev/null || echo "?")
-            for ifn in "$path"/*:*; do
-              [ "$(cat "$ifn/bInterfaceClass" 2>/dev/null)" = "02" ] || continue
-              iname=$(cat "$ifn/interface" 2>/dev/null || echo "")
-              tty=$(ls "$ifn/tty/" 2>/dev/null | head -1)
-              [ -z "$tty" ] && continue
-              echo "  $v:$p [$prod] $(basename "$ifn") '$iname' /dev/$tty"
-              case "$(echo "$iname" | tr '[:upper:]' '[:lower:]')" in
-                *cdc2*|*data*) PASSTHROUGH_TTY="/dev/$tty";;
-              esac
-              FALLBACK_TTY="/dev/$tty"
-            done
-          done
-          [ -z "$PASSTHROUGH_TTY" ] && PASSTHROUGH_TTY="$FALLBACK_TTY"
-          if [ -z "$PASSTHROUGH_TTY" ]; then
-            echo "ERROR: LoRa passthrough tty not found; cannot run radio integration tests"
-            lsusb || true
-            exit 1
-          fi
-          echo "Selected LoRa passthrough tty: $PASSTHROUGH_TTY"
-          echo "LORA_PASSTHROUGH_TTY=$PASSTHROUGH_TTY" >> $GITHUB_ENV
-
-      - name: Kill CI processes
-        run: |
-          ./tools/ci/kill-ci-processes.sh
-
-      - name: Start GDS on LoRa Passthrough
-        run: |
-          # Capture GDS's own stdout/stderr for the whole session (not just what
-          # pytest captures on failure) so a crash mid-run has a full record of
-          # every EVR/telemetry line GDS saw, uploaded as the gds-console-log artifact.
-          nohup make gds-integration UART_DEVICE="${GDS_PASSTHROUGH:-$LORA_PASSTHROUGH_TTY}" > gds-rf.log 2>&1 &
-          GDS_RF_PID=$!
-          echo $GDS_RF_PID > server-rf.pid
-          for i in $(seq 1 15); do
-            sleep 1
-            kill -0 $GDS_RF_PID 2>/dev/null || { echo "RF GDS process (PID $GDS_RF_PID) exited unexpectedly during startup. Check gds-rf.log for details."; exit 1; }
-          done
-
-      - name: Sync Sequence Number
-        env:
-          TLM_SAMPLE_LOG: tlm_sample_sync.csv
-        run: |
-          make test-integration FILTER=sync_sequence_number PYTEST_ARGS=--with-radio
-
-      - name: Run Radio Integration Tests
-        env:
-          TLM_SAMPLE_LOG: tlm_sample_radio.csv
-        run: |
-          make test-integration FILTER="not sync_sequence_number and not format_filesystem and not uart_only" PYTEST_ARGS=--with-radio
-
-      - name: Format Filesystem
-        if: always()
-        env:
-          TLM_SAMPLE_LOG: tlm_sample_format.csv
-        run: |
-          make test-integration FILTER=format_filesystem PYTEST_ARGS=--with-radio
-
-      - name: Upload telemetry sample logs
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: radio-tlm-samples
-          path: tlm_sample_*.csv
-          if-no-files-found: ignore
-          retention-days: 14
-
-      - name: Upload GDS logs
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: gds-log-radio
-          path: |
-            gds-bootstrap.log
-            gds-sync.log
-            gds-rf.log
-            logs
-            !logs/**/*.xlsx
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Kill GDS & Power Off Satellite
-        if: always()
-        run: |
-          [ -f server.pid ] && kill $(cat server.pid) || true
-          [ -f server-rf.pid ] && kill $(cat server-rf.pid) || true
-          ./tools/ci/psu off
 
       - uses: ./.github/actions/remove-auth-key
         if: always()
