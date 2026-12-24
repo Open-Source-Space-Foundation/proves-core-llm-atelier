@@ -26,6 +26,8 @@ pytestmark = [pytest.mark.requires_face, pytest.mark.uart_only]
 detumbleManager = "ReferenceDeployment.detumbleManager"
 modeManager = "ReferenceDeployment.modeManager"
 ina219SysManager = "ReferenceDeployment.ina219SysManager"
+antennaDeployer = "ReferenceDeployment.antennaDeployer"
+burnwire = "ReferenceDeployment.burnwire"
 # X+ and X- coils: (load switch, coil driver)
 X_FACES = [
     ("ReferenceDeployment.face0LoadSwitch", "ReferenceDeployment.drv2605Face0Manager"),
@@ -44,6 +46,9 @@ DEFAULT_PARAMS = {
 COIL_ON_MARGIN_W = 0.3
 COIL_OFF_MARGIN_W = 0.15
 POWER_POLL_S = 0.5
+# Both X coils at full drive add about 1.6 W; more than this above baseline is another load
+COIL_MAX_RISE_W = 2.5
+STEADY_SPREAD_W = 0.05
 
 
 def _time_interval(seconds: int, useconds: int) -> str:
@@ -87,6 +92,27 @@ def _get_power(fprime_test_api: IntegrationTestAPI) -> float:
     )
 
 
+def _check_interference(readings: list[float], baseline: float) -> None:
+    assert readings[-1] <= baseline + COIL_MAX_RISE_W, (
+        f"interference, not a coil: {readings} W vs baseline {baseline} W is more "
+        f"than the X coils can draw (is the burnwire on?)"
+    )
+
+
+def _quiet_baseline(fprime_test_api: IntegrationTestAPI) -> float:
+    """Stop any antenna deployment and burn, then wait for two matching power readings."""
+    proves_send_and_assert_command(fprime_test_api, f"{antennaDeployer}.DEPLOY_STOP")
+    proves_send_and_assert_command(fprime_test_api, f"{burnwire}.STOP_BURNWIRE")
+    readings = [_get_power(fprime_test_api)]
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        time.sleep(POWER_POLL_S)
+        readings.append(_get_power(fprime_test_api))
+        if abs(readings[-1] - readings[-2]) <= STEADY_SPREAD_W:
+            return readings[-1]
+    raise AssertionError(f"power never settled for a baseline: {readings} W")
+
+
 def _coil_on(power: float, baseline: float) -> bool:
     return power > baseline + COIL_ON_MARGIN_W
 
@@ -103,6 +129,7 @@ def _wait_for_power(
     deadline = time.monotonic() + timeout
     while True:
         readings.append(_get_power(fprime_test_api))
+        _check_interference(readings, baseline)
         if condition(readings[-1], baseline):
             return readings
         if time.monotonic() >= deadline:
@@ -120,6 +147,7 @@ def _assert_power_stays_off(
     deadline = time.monotonic() + duration
     while time.monotonic() < deadline:
         readings.append(_get_power(fprime_test_api))
+        _check_interference(readings, baseline)
         assert _coil_off(readings[-1], baseline), (
             f"coil on {when}: {readings} W vs baseline {baseline} W"
         )
@@ -211,7 +239,7 @@ def bench(fprime_test_api: IntegrationTestAPI, start_gds):
             fprime_test_api, f"{detumbleManager}.SET_MODE", ["DISABLED"]
         )
         faces = _power_working_x_faces(fprime_test_api)
-        baseline = _get_power(fprime_test_api)
+        baseline = _quiet_baseline(fprime_test_api)
         yield baseline, stop_failures, faces
     finally:
         fprime_test_api.remove_event_subhistory(stop_failures)
