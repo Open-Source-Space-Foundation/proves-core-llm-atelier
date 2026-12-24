@@ -7,10 +7,6 @@ module Components {
 
         event CommandForwardSuccess(cmd: string) severity activity high format "Command {} sent successfully"
 
-        event UartReceived() severity activity low format "Received UART data"
-
-        event AckSent() severity activity low format "ACK sent to payload"
-
         @ Receives the desired command to forward through the payload UART
         sync input port commandIn: Drv.ByteStreamData
 

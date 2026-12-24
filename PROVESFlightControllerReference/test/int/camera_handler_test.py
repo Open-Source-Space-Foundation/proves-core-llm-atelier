@@ -1,42 +1,54 @@
 """
-tmp112_test.py:
+camera_handler_test.py:
 
-Integration tests for the TMP112 Manager component.
+Integration tests for the CameraHandler component. They need the camera payload on
+face 4, so they run only with --with-camera.
 """
 
 import time
-from datetime import datetime
 
 import pytest
 from common import proves_send_and_assert_command
-from fprime_gds.common.models.serialize.time_type import TimeType
 from fprime_gds.common.testing_fw.api import IntegrationTestAPI
+
+pytestmark = [pytest.mark.requires_camera]
 
 cameraHandler = "ReferenceDeployment.cameraHandler"
 
 
 @pytest.fixture(autouse=True)
 def setup_test(fprime_test_api: IntegrationTestAPI, start_gds):
-    """Fixture to turn on face 4 before each test"""
+    """Power the camera for each test, then power it off"""
     proves_send_and_assert_command(
         fprime_test_api,
         "ReferenceDeployment.face4LoadSwitch.TURN_ON",
     )
-    time.sleep(5)  # Wait for the camera to power on
-
-
-@pytest.mark.skip(reason="Temporary Skip Due to Lack of Camera in CI Environment")
-def test_01_take_image(fprime_test_api: IntegrationTestAPI, start_gds):
-    """Test that we can take an image"""
-    start: TimeType = TimeType().set_datetime(
-        datetime.now(), time_base=TimeType.TimeBase("TB_DONT_CARE")
-    )
-
-    # Send command to take an image
+    time.sleep(5)  # Wait for the camera to boot
+    fprime_test_api.clear_histories()
+    yield
     proves_send_and_assert_command(
         fprime_test_api,
-        f"{cameraHandler}.TAKE_IMAGE",
+        "ReferenceDeployment.face4LoadSwitch.TURN_OFF",
     )
-    fprime_test_api.assert_event(
-        f"{cameraHandler}.ImageTransferStarted", start=start, timeout=10
+
+
+def test_01_ping(fprime_test_api: IntegrationTestAPI, start_gds):
+    """The camera answers a PING"""
+    proves_send_and_assert_command(fprime_test_api, f"{cameraHandler}.PING")
+    fprime_test_api.assert_event(f"{cameraHandler}.PongReceived", start=0, timeout=10)
+
+
+def test_02_take_image(fprime_test_api: IntegrationTestAPI, start_gds):
+    """A TAKE_IMAGE transfer runs to completion and the receiver returns to idle"""
+    proves_send_and_assert_command(fprime_test_api, f"{cameraHandler}.TAKE_IMAGE")
+    started = fprime_test_api.assert_event(
+        f"{cameraHandler}.ImageTransferStarted", start=0, timeout=10
+    )
+    expected_size = started.get_args()[0].val
+    complete = fprime_test_api.assert_event(
+        f"{cameraHandler}.ImageTransferComplete", start=0, timeout=120
+    )
+    assert complete.get_args()[1].val == expected_size
+    fprime_test_api.assert_telemetry(
+        f"{cameraHandler}.IsReceiving", value=False, start=0, timeout=30
     )

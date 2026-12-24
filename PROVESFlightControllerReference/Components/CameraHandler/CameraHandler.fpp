@@ -1,5 +1,5 @@
 module Components {
-    @ Active component that handles camera-specific payload protocol processing and file saving
+    @ Passive component that handles camera-specific payload protocol processing and file saving
     @ Receives data from PayloadCom, parses image protocol, saves files
     passive component CameraHandler {
 
@@ -29,6 +29,12 @@ module Components {
         event ImageTransferComplete(path: string, $size: U32) severity activity high format "Image saved: {} ({} bytes)"
 
         event FailedCommandCurrentlyReceiving() severity warning low format "Cannot send command while image is receiving!"
+
+        @ Emitted when a transfer receives no bytes for 5 s; the partial file is closed
+        event ImageTransferStalled(path: string, received: U32, expected: U32) severity warning high format "Image transfer stalled, closed {} at {}/{} bytes"
+
+        @ Emitted when an image header has bad tags or an image size of 0 or over MAX_IMAGE_SIZE
+        event InvalidImageHeader($size: U32) severity warning high format "Discarded invalid image header (size {})"
 
         event PongReceived() severity activity high format "Ping Received"
 
