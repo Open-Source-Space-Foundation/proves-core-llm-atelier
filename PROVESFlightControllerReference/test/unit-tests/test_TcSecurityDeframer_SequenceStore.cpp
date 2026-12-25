@@ -116,6 +116,16 @@ TEST(SequenceStoreRestore, LegacyFileCarriesTheCounterAcrossTheUpgrade) {
     EXPECT_EQ(torn.source, Source::Unknown);
 }
 
+TEST(SequenceStoreRestore, LegacyFileRescuesTornFirstUpgradeSlotWrite) {
+    // If power is lost mid-write on slot 0 during the very first upgrade boot, no slot is valid yet,
+    // so the valid legacy file still carries the counter forward as Backup.
+    const Slot slots[kSlotCount] = {kCorrupt, kAbsent};
+    const Restored r = restore(slots, valid(1234u), kWindow);
+    EXPECT_EQ(r.source, Source::Backup);
+    EXPECT_EQ(r.value, 1234u + kMinRestoreMargin);
+    EXPECT_EQ(r.writeSlot, 0u);
+}
+
 TEST(SequenceStoreRestore, LegacyFileIsIgnoredOnceASlotHoldsARecord) {
     const Slot slots[kSlotCount] = {valid(10u), kAbsent};
     const Restored r = restore(slots, valid(9999u), kWindow);

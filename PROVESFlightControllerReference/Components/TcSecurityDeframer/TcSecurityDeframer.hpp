@@ -121,8 +121,15 @@ class TcSecurityDeframer final : public TcSecurityDeframerComponentBase {
     // Private helper methods
     // ----------------------------------------------------------------------
 
-    //! Absent only on a definite DOESNT_EXIST, Corrupt on any other stat error, else Valid (the file exists)
-    SequenceStore::SlotState presence(const char* path  //!< The file path
+    //! Result of checking a file path before reading it
+    enum class PathStatus {
+        Absent,  //!< Path definitely does not exist
+        File,    //!< Path exists and is a regular file
+        Error,   //!< Stat failed or path is not a regular file
+    };
+
+    //! Absent only on a definite DOESNT_EXIST, Error on any stat error or non-file, else File
+    PathStatus presence(const char* path  //!< The file path
     );
 
     //! Reads one slot file
@@ -167,6 +174,7 @@ class TcSecurityDeframer final : public TcSecurityDeframerComponentBase {
     // m_persistLock alone.
     Os::Mutex m_persistLock;        //!< Mutex serializing sequence number file I/O
     U32 m_persistedSequenceNumber;  //!< Last value written to disk; set to (value - 1) when the next tick must write
+    bool m_persistBothSlots;        //!< True when both slots must be rewritten (e.g. after a partial SET_SEQ_NUM write)
     Fw::String m_slotPaths[SequenceStore::kSlotCount];  //!< This instance's slot files
     U8 m_writeSlot;                                     //!< Slot the next write goes to
 

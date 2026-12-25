@@ -22,7 +22,12 @@ namespace Components {
 namespace {
 
 //! The single file every instance shared before the slot format; read once to carry the counter across the upgrade
+#ifdef BUILD_UT
+// Unit tests run on the host, where "/" may not be writable; a relative path lands in the working directory.
+constexpr const char* kLegacySequenceNumberFile = "TcSecurityDeframerTester_legacy_sequence_number.txt";
+#else
 constexpr const char* kLegacySequenceNumberFile = "//sequence_number.txt";
+#endif
 
 }  // namespace
 
@@ -35,6 +40,7 @@ TcSecurityDeframer ::TcSecurityDeframer(const char* const compName)
       m_sequenceNumber(0),
       m_sequenceNumberWindow(0),
       m_persistedSequenceNumber(0),
+      m_persistBothSlots(false),
       m_writeSlot(0),
       m_hmacKeyId(0) {}
 
@@ -152,12 +158,11 @@ void TcSecurityDeframer ::SET_SEQ_NUM_cmdHandler(FwOpcodeType opCode, U32 cmdSeq
     Os::ScopeLock persistLock(this->m_persistLock);
 
     // Write both slots immediately, so a value below the old counter cannot lose to the other slot on restore.
-    // If the second write fails, the first slot holds seq_num and the next tick rewrites the in-memory counter
-    // into the failed slot. A power loss before that tick restores seq_num plus the margin, which lies below
-    // the in-memory counter only for a set more than one margin backwards.
+    // If the second write fails, the first slot holds the rejected seq_num; marking m_persistBothSlots makes
+    // the next persistIfChanged() (1 Hz tick or prepareForReboot) rewrite the unchanged counter into both
+    // slots so a subsequent reboot cannot restore the rejected seq_num.
     if (this->writeBothSlots(seq_num) != Os::File::OP_OK) {
-        // Moving the baseline off the in-memory value makes the next tick rewrite it (the counter only moves
-        // forward, so it cannot land on value - 1 first)
+        this->m_persistBothSlots = true;
         this->m_persistedSequenceNumber = this->m_sequenceNumber.load() - 1;
         this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
         return;
@@ -165,6 +170,7 @@ void TcSecurityDeframer ::SET_SEQ_NUM_cmdHandler(FwOpcodeType opCode, U32 cmdSeq
 
     // Set runtime sequence number to the new value; it is now on disk
     this->m_sequenceNumber.store(seq_num);
+    this->m_persistBothSlots = false;
     this->m_persistedSequenceNumber = seq_num;
 
     // Telemeter the updated sequence number
@@ -203,14 +209,14 @@ void TcSecurityDeframer ::configure(const char* fileBase) {
     this->m_sequenceNumberWindow = window;
 
     SequenceStore::Slot slots[SequenceStore::kSlotCount];
-    bool anyOnDisk = false;
+    bool anyValid = false;
     for (U8 i = 0; i < SequenceStore::kSlotCount; i++) {
         this->m_slotPaths[i].format("%s.%u", fileBase, static_cast<unsigned>(i));
         slots[i] = this->readSlot(this->m_slotPaths[i]);
-        anyOnDisk = anyOnDisk || (slots[i].state != SequenceStore::SlotState::Absent);
+        anyValid = anyValid || (slots[i].state == SequenceStore::SlotState::Valid);
     }
     const SequenceStore::Slot legacy =
-        anyOnDisk ? SequenceStore::Slot{SequenceStore::SlotState::Absent, 0} : this->readLegacy();
+        anyValid ? SequenceStore::Slot{SequenceStore::SlotState::Absent, 0} : this->readLegacy();
 
     const SequenceStore::Restored restored = SequenceStore::restore(slots, legacy, window);
     this->m_writeSlot = restored.writeSlot;
@@ -230,11 +236,13 @@ void TcSecurityDeframer ::configure(const char* fileBase) {
 
     if (ahead) {
         // Both slots, the unreadable one first, so another reboot before the counter moves restores this same
-        // value instead of jumping again. A failed write leaves the first tick to retry it.
+        // value instead of jumping again. A failed write leaves the first tick to retry both slots.
         const bool written = (this->writeBothSlots(sequenceNumber) == Os::File::OP_OK);
+        this->m_persistBothSlots = !written;
         this->m_persistedSequenceNumber = written ? sequenceNumber : (sequenceNumber - 1);
         this->log_WARNING_HI_SequenceNumberRestoredAhead(sequenceNumber);
     } else {
+        this->m_persistBothSlots = false;
         this->m_persistedSequenceNumber = sequenceNumber;
     }
 
@@ -250,25 +258,28 @@ void TcSecurityDeframer ::configure(const char* fileBase) {
 // Private helper methods
 // ----------------------------------------------------------------------
 
-SequenceStore::SlotState TcSecurityDeframer ::presence(const char* path) {
+TcSecurityDeframer::PathStatus TcSecurityDeframer ::presence(const char* path) {
     // The Zephyr Os::File reports every failed open as OTHER_ERROR, so absence is asked of the filesystem.
-    // Only a definite DOESNT_EXIST counts as absent; any other stat error may hide a record.
-    Os::FileSystem::PathType type;
+    // Only a definite DOESNT_EXIST counts as absent; any other stat error or non-file may hide a record.
+    Os::FileSystem::PathType type = Os::FileSystem::NOT_EXIST;
     const Os::FileSystem::Status status = Os::FileSystem::getSingleton()._getPathType(path, type);
     if (status == Os::FileSystem::DOESNT_EXIST) {
-        return SequenceStore::SlotState::Absent;
+        return PathStatus::Absent;
     }
-    if (status != Os::FileSystem::OP_OK) {
+    if ((status != Os::FileSystem::OP_OK) || (type != Os::FileSystem::FILE)) {
         this->log_WARNING_HI_SequenceNumberReadFailed(Os::FileStatus::OTHER_ERROR);
-        return SequenceStore::SlotState::Corrupt;
+        return PathStatus::Error;
     }
-    return SequenceStore::SlotState::Valid;
+    return PathStatus::File;
 }
 
 SequenceStore::Slot TcSecurityDeframer ::readSlot(const Fw::StringBase& path) {
-    const SequenceStore::SlotState present = this->presence(path.toChar());
-    if (present != SequenceStore::SlotState::Valid) {
-        return SequenceStore::Slot{present, 0};
+    const PathStatus present = this->presence(path.toChar());
+    if (present == PathStatus::Absent) {
+        return SequenceStore::Slot{SequenceStore::SlotState::Absent, 0};
+    }
+    if (present == PathStatus::Error) {
+        return SequenceStore::Slot{SequenceStore::SlotState::Corrupt, 0};
     }
     SequenceStore::Record record;
     Fw::Buffer buffer(record, sizeof(record));
@@ -285,9 +296,12 @@ SequenceStore::Slot TcSecurityDeframer ::readSlot(const Fw::StringBase& path) {
 }
 
 SequenceStore::Slot TcSecurityDeframer ::readLegacy() {
-    const SequenceStore::SlotState present = this->presence(kLegacySequenceNumberFile);
-    if (present != SequenceStore::SlotState::Valid) {
-        return SequenceStore::Slot{present, 0};
+    const PathStatus present = this->presence(kLegacySequenceNumberFile);
+    if (present == PathStatus::Absent) {
+        return SequenceStore::Slot{SequenceStore::SlotState::Absent, 0};
+    }
+    if (present == PathStatus::Error) {
+        return SequenceStore::Slot{SequenceStore::SlotState::Corrupt, 0};
     }
     U32 value = 0;
     const Os::File::Status status = Utilities::FileHelper::readFromFile(kLegacySequenceNumberFile, value);
@@ -323,6 +337,7 @@ U32 TcSecurityDeframer ::windowFromParam() {
     const U32 window = this->paramGet_SEQ_NUM_WINDOW(valid);
     if (((valid == Fw::ParamValid::VALID) || (valid == Fw::ParamValid::DEFAULT)) &&
         SequenceStore::windowValid(window)) {
+        this->log_WARNING_HI_SequenceNumberWindowInvalid_ThrottleClear();
         return window;
     }
     this->log_WARNING_HI_SequenceNumberWindowInvalid(window, DEFAULT_SEQ_NUM_WINDOW);
@@ -336,14 +351,21 @@ void TcSecurityDeframer ::persistIfChanged() {
     // callers (run tick, prepareForReboot) cannot write the file concurrently.
     Os::ScopeLock lock(this->m_persistLock);
     const U32 current = this->m_sequenceNumber.load();
-    if (current == this->m_persistedSequenceNumber) {
+    if (!this->m_persistBothSlots && (current == this->m_persistedSequenceNumber)) {
         return;
     }
 
     // A failure is evented by writeSequenceNumber; the baseline is moved to (current - 1) so the next call
-    // retries the same slot even if the counter has not advanced.
-    const bool written = (this->writeSequenceNumber(current) == Os::File::OP_OK);
-    this->m_persistedSequenceNumber = written ? current : (current - 1);
+    // retries even if the counter has not advanced. When m_persistBothSlots is set (e.g. after a partial
+    // SET_SEQ_NUM write), both slots must succeed before clearing the flag.
+    const Os::File::Status status =
+        this->m_persistBothSlots ? this->writeBothSlots(current) : this->writeSequenceNumber(current);
+    if (status == Os::File::OP_OK) {
+        this->m_persistBothSlots = false;
+        this->m_persistedSequenceNumber = current;
+    } else {
+        this->m_persistedSequenceNumber = current - 1;
+    }
 }
 
 }  // namespace Components
