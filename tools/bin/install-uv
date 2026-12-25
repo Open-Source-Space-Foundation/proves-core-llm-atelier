@@ -2,37 +2,75 @@
 # Install uv VERSION into DEST from a per-user copy kept outside the checkout.
 # Self-hosted CI runners wipe bin/ with every checkout, so without this copy
 # each job downloaded uv again, and a cut-off download failed the job.
-# A copy is kept only after `uv --version` reports VERSION, so a broken
-# download is never reused.
+# Kept as a checkout-local copy in bin/ (rather than pointing UV_DIR at the
+# cache) so tools/ci/kill-ci-processes.sh can scope teardown to this checkout.
+# A copy is kept only after uv and uvx report VERSION, so a broken download is
+# never reused.
 #
 # Usage: tools/bin/install-uv VERSION DEST
+# Env:   UV_BIN_CACHE  override cache root (default: ${XDG_CACHE_HOME:-$HOME/.cache}/proves-core/uv)
 set -euo pipefail
+
+if [ "$#" -ne 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
+    echo "Usage: $0 VERSION DEST" >&2
+    exit 2
+fi
 
 version=$1
 dest=$2
-cache_root=${UV_BIN_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/proves-core/uv}
-cache=$cache_root/$version
+if [[ ! "$version" =~ ^[0-9A-Za-z][0-9A-Za-z._-]*$ ]]; then
+    echo "install-uv: invalid version: $version" >&2
+    exit 2
+fi
+
+cache_root=${UV_BIN_CACHE:-}
+if [ -z "$cache_root" ]; then
+    if [ -n "${XDG_CACHE_HOME:-}" ]; then
+        cache_root=$XDG_CACHE_HOME/proves-core/uv
+    elif [ -n "${HOME:-}" ]; then
+        cache_root=$HOME/.cache/proves-core/uv
+    fi
+fi
+cache=${cache_root:+$cache_root/$version}
+
+tmp=""
+stage=""
+lock=""
+cleanup() {
+    [ -n "$lock" ] && rmdir "$lock" 2>/dev/null || true
+    [ -n "$stage" ] && rm -rf "$stage" 2>/dev/null || true
+    [ -n "$tmp" ] && rm -rf "$tmp" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # True when DIR holds a uv and uvx that run and report VERSION.
 installed() {
-    local name reported
-    [ -x "$1/uv" ] && [ -x "$1/uvx" ] || return 1
-    read -r name reported _ < <("$1/uv" --version 2>/dev/null) || return 1
-    [ "$name" = uv ] && [ "$reported" = "$version" ]
+    local dir=$1 tool out name reported
+    for tool in uv uvx; do
+        [ -f "$dir/$tool" ] && [ -x "$dir/$tool" ] || return 1
+        out=$("$dir/$tool" --version 2>/dev/null) || return 1
+        name=""
+        reported=""
+        read -r name reported _ <<< "$out" || return 1
+        [ "$name" = "$tool" ] && [ "$reported" = "$version" ] || return 1
+    done
 }
 
 # The bench network resets connections in bursts, so the waits grow to about
 # two and a half minutes in all.
 download() {
-    local tmp=$1 attempt wait=10
+    local work=$1 attempt wait=10
     for attempt in 1 2 3 4 5; do
-        rm -rf "${tmp:?}/bin"
+        rm -rf "${work:?}/bin"
         # Save the installer before running it: piped into sh, a cut-off
         # download runs half a script.
-        if curl -fsSL --retry 3 -o "$tmp/install.sh" \
+        if curl -fsSL --connect-timeout 15 --max-time 60 --retry 3 \
+            -o "$work/install.sh" \
             "https://astral.sh/uv/$version/install.sh" &&
-            UV_UNMANAGED_INSTALL="$tmp/bin" sh "$tmp/install.sh" >/dev/null &&
-            installed "$tmp/bin"; then
+            UV_UNMANAGED_INSTALL="$work/bin" sh "$work/install.sh" >/dev/null &&
+            installed "$work/bin"; then
             return 0
         fi
         echo "uv $version download failed (attempt $attempt of 5)" >&2
@@ -42,29 +80,58 @@ download() {
     return 1
 }
 
-installed "$dest" && exit 0
-
-src=$cache
-if ! installed "$cache"; then
-    mkdir -p "$cache_root"
-    tmp=$(mktemp -d "$cache_root/.download.XXXXXX")
-    trap 'rm -rf "$tmp"' EXIT
-    download "$tmp"
-    src=$tmp/bin
-fi
-
-rm -rf "$dest"
-mkdir -p "$dest"
-cp -R "$src/." "$dest/"
-installed "$dest"
+# Stage inside DEST and move uvx before uv so unrelated files in DEST are
+# never deleted and Make's $(UV) file target appears only once both binaries
+# are verified on the same filesystem.
+install_to() {
+    local src=$1 target=$2
+    mkdir -p "$target"
+    stage=$(mktemp -d "$target/.install-uv.XXXXXX")
+    cp -p "$src/uv" "$src/uvx" "$stage/"
+    installed "$stage"
+    mv -f "$stage/uvx" "$target/uvx"
+    mv -f "$stage/uv" "$target/uv"
+    rm -rf "$stage"
+    stage=""
+}
 
 # Publish the download for later runs. Other runs may be reading the cache or
 # publishing their own copy: mkdir picks one publisher, a working copy is
 # never touched, and a failure here never fails the job.
-if [ "$src" != "$cache" ] && mkdir "$cache.lock" 2>/dev/null; then
+publish_cache() {
+    local src=$1
+    [ -n "$cache" ] || return 0
+    # Clear locks orphaned by SIGKILL or power loss.
+    find "$cache.lock" -maxdepth 0 -type d -mmin +5 -exec rmdir {} + 2>/dev/null || true
+    mkdir "$cache.lock" 2>/dev/null || return 0
+    lock=$cache.lock
     if ! installed "$cache"; then
-        { [ ! -e "$cache" ] || mv "$cache" "$tmp/old"; } 2>/dev/null &&
-            mv "$tmp/bin" "$cache" 2>/dev/null || true
+        if [ ! -e "$cache" ] && [ ! -L "$cache" ] || mv "$cache" "$tmp/old" 2>/dev/null; then
+            mv "$src" "$cache" 2>/dev/null || true
+        fi
     fi
-    rmdir "$cache.lock"
+    rmdir "$lock" 2>/dev/null || true
+    lock=""
+}
+
+installed "$dest" && exit 0
+
+if [ -n "$cache" ] && installed "$cache"; then
+    install_to "$cache" "$dest"
+    exit 0
 fi
+
+# Prefer staging inside cache_root so publish_cache can atomically mv into place;
+# fall back to $dest if cache_root is unset or read-only.
+if [ -n "$cache_root" ] && mkdir -p "$cache_root" 2>/dev/null &&
+    tmp=$(mktemp -d "$cache_root/.download.XXXXXX" 2>/dev/null); then
+    :
+else
+    cache=""
+    mkdir -p "$dest"
+    tmp=$(mktemp -d "$dest/.download.XXXXXX")
+fi
+
+download "$tmp"
+install_to "$tmp/bin" "$dest"
+publish_cache "$tmp/bin"

@@ -16,7 +16,7 @@ UV ?= $(UV_DIR)/uv
 UVX ?= $(UV_DIR)/uvx
 .PHONY: uv
 uv: $(UV) ## Download uv, or copy it from ~/.cache/proves-core/uv
-$(UV): $(TOOLS_DIR)
-	@tools/bin/install-uv $(UV_VERSION) $(UV_DIR)
+$(UV): | $(TOOLS_DIR)
+	@tools/bin/install-uv "$(UV_VERSION)" "$(UV_DIR)"
 
 UV_RUN ?= $(UV) run --active
