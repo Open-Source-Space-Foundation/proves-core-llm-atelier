@@ -7,10 +7,13 @@ integration tests for PROVES microcontroller hardware.
 
 import os
 import random
+import shutil
+import tempfile
 import time
 from collections.abc import Callable, Iterable
 from functools import reduce
 
+from fprime_gds.common.files.helpers import FileStates
 from fprime_gds.common.testing_fw.api import IntegrationTestAPI
 from fprime_gds.common.testing_fw.predicates import event_predicate
 
@@ -21,6 +24,14 @@ from fprime_gds.common.testing_fw.predicates import event_predicate
 FIB_BACKOFF = [1, 1, 2, 3, 5, 8, 13]
 
 cmdDispatch = "CdhCore.cmdDisp"
+UPDATER = "Update.updater"
+WORKER = "Update.worker"
+FILE_MANAGER = "FileHandling.fileManager"
+
+UPDATE_TIMEOUT_S = 180
+PREPARE_TIMEOUT_S = 60
+# Larger chunks overflow the 248B TC frame and every DATA packet is silently dropped.
+MAX_UPLINK_CHUNK = 204
 
 # Raised to 5 by conftest when --with-radio is set; radio link is slower and
 # lossier than UART so the wider retry budget absorbs transient packet drops.
@@ -173,3 +184,55 @@ def proves_send_and_assert_command(
             base = FIB_BACKOFF[min(attempt, len(FIB_BACKOFF) - 1)]
             delay = base * random.uniform(0.5, 1.5)
             time.sleep(delay)
+
+
+def assert_uplink_chunk(api: IntegrationTestAPI) -> None:
+    """Fail fast on an uplink chunk size the board would silently drop."""
+    chunk = api.pipeline.files.uplinker.chunk
+    assert chunk <= MAX_UPLINK_CHUNK, (
+        f"file-uplink chunk size {chunk} > {MAX_UPLINK_CHUNK}: "
+        f"pass --file-uplink-chunk-size {MAX_UPLINK_CHUNK} to pytest"
+    )
+
+
+def onboard_crc(api: IntegrationTestAPI, dest: str, timeout: float = 120) -> int | None:
+    """Return the board-computed CRC32 of ``dest``, or None on failure."""
+    api.send_command(f"{FILE_MANAGER}.CalculateCrc", [dest])
+    evt = api.await_event(f"{FILE_MANAGER}.CalculateCrcSucceeded", timeout=timeout)
+    if evt is None:
+        return None
+    return evt.args[1].val
+
+
+def uplink_uart(api: IntegrationTestAPI, local: str, dest: str, timeout: float) -> bool:
+    """Uplink a temp copy of ``local`` (the GDS uplinker deletes its source) and wait for IDLE."""
+    with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tmp:
+        staged = tmp.name
+    shutil.copyfile(local, staged)
+    uplinker = api.pipeline.files.uplinker
+    uplinker.enqueue(staged, dest)
+    deadline = time.time() + timeout
+    time.sleep(1)
+    while time.time() < deadline and uplinker.state != FileStates.IDLE:
+        time.sleep(1)
+    return uplinker.state == FileStates.IDLE
+
+
+def apply_uart_only_repeater(api: IntegrationTestAPI) -> None:
+    """Downlink over UART only. The parameter is RAM-only, so re-apply after every reboot."""
+    # [uart, lora, sband]; array arguments are passed as a JSON string.
+    api.send_command(
+        "ReferenceDeployment.downlinkRepeater.CHANNEL_ENABLED_PRM_SET",
+        ['["ENABLED", "DISABLED", "DISABLED"]'],
+    )
+    time.sleep(1)
+
+
+def restore_default_repeater(api: IntegrationTestAPI) -> None:
+    """Restore downlinkRepeater.CHANNEL_ENABLED to its FPP default (LoRa only)."""
+    # [uart, lora, sband]; matches BufferRepeaterDefaults.fpp.
+    api.send_command(
+        "ReferenceDeployment.downlinkRepeater.CHANNEL_ENABLED_PRM_SET",
+        ['["DISABLED", "ENABLED", "DISABLED"]'],
+    )
+    time.sleep(1)
