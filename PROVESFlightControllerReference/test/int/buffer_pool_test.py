@@ -12,6 +12,7 @@ Chunk size for uplink is fixed project-wide in fprime-gds.yml
 """
 
 import random
+import threading
 import time
 import zlib
 from pathlib import Path
@@ -28,7 +29,13 @@ UPLINK_CHUNK_SIZE = 204  # from fprime-gds.yml: file-uplink-chunk-size
 
 FILE_MANAGER = "FileHandling.fileManager"
 BUFFER_MANAGER = "ComCcsdsUart.commsBufferManager"
+BUFFER_CHANNEL_NAMES = ("TotalBuffs", "CurrBuffs", "HiBuffs")
 HEALTH_PACKET_ID = "2"
+
+# Never set; .wait() uses wall-clock time even when conftest.py patches time.sleep
+# to follow the sim's flight clock under -no-rt.
+_WALL_WAIT = threading.Event()
+_UPLINK_TERMINAL_STATES = frozenset({"FINISHED", "CANCELED", "TIMEOUT"})
 
 
 def _make_random_file(tmp_path: Path, num_bytes: int, name: str) -> Path:
@@ -44,18 +51,68 @@ def _local_crc(data: bytes) -> int:
     return zlib.crc32(data) ^ 0xFFFFFFFF
 
 
-def _wait_for_uplink_idle(uplinker, timeout_s: float) -> bool:
-    """Poll the GDS-side uplinker until its state machine returns to IDLE
-    (transfer finished, successfully or not). current_files()/queue.current()
-    is NOT usable for this: UplinkQueue never removes history entries."""
-    deadline = time.time() + timeout_s
-    # Give the queue thread a moment to pick up the enqueued file and leave IDLE.
-    time.sleep(0.5)
-    while time.time() < deadline:
-        if uplinker.state == FileStates.IDLE:
+def _wait_for_uplink_idle(uplinker, source: str, timeout_s: float) -> bool:
+    """Poll the GDS uplinker until ``source`` reaches a terminal state and
+    the uplinker returns to IDLE.
+
+    Matching by attempt-unique ``source`` in ``current_files()`` avoids the
+    UplinkerThread startup race (where ``uplinker.state`` stays IDLE while the
+    file is still QUEUED) without breaking on UplinkQueue retaining history.
+    Uses wall-clock polling so ``-no-rt`` flight-clock acceleration cannot
+    collapse the wait.
+    """
+    deadline = time.monotonic() + timeout_s
+    while True:
+        entry = next(
+            (
+                item
+                for item in reversed(uplinker.current_files())
+                if item.get("source") == source
+            ),
+            None,
+        )
+        if (
+            entry is not None
+            and entry.get("state") in _UPLINK_TERMINAL_STATES
+            and uplinker.state == FileStates.IDLE
+        ):
             return True
-        time.sleep(0.25)
-    return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        _WALL_WAIT.wait(min(0.1, remaining))
+
+
+def _sample_buffer_telemetry(
+    fprime_test_api: IntegrationTestAPI,
+    attempts: int = 4,
+    timeout_s: float = 5.0,
+) -> dict[str, int]:
+    """Request the Health packet and await fresh commsBufferManager channels.
+
+    Uses wall-clock waiting via ``await_telemetry_count`` after a history
+    watermark rather than ``time.sleep()``, which follows the flight clock
+    under ``-no-rt`` and can collapse to tens of milliseconds.
+    """
+    channels = [f"{BUFFER_MANAGER}.{name}" for name in BUFFER_CHANNEL_NAMES]
+    for _ in range(attempts):
+        start = fprime_test_api.telemetry_history.size()
+        fprime_test_api.send_command(
+            "CdhCore.tlmSend.SEND_PKT", [HEALTH_PACKET_ID, "REALTIME"]
+        )
+        updates = fprime_test_api.await_telemetry_count(
+            len(channels),
+            channels=channels,
+            start=start,
+            timeout=timeout_s,
+        )
+        fresh = {
+            upd.template.get_full_name().rsplit(".", 1)[1]: upd.get_val()
+            for upd in updates
+        }
+        if fresh:
+            return fresh
+    return {}
 
 
 def _uplink_and_verify_crc(
@@ -73,7 +130,7 @@ def _uplink_and_verify_crc(
     fprime_test_api.clear_histories()
     uplinker.enqueue(str(local_path), dest_path)
 
-    idle = _wait_for_uplink_idle(uplinker, timeout_s)
+    idle = _wait_for_uplink_idle(uplinker, str(local_path), timeout_s)
 
     # CalculateCrc right after file close can transiently fail with
     # OTHER_ERROR (11) from shared-FatFs contention; retry a couple of times
@@ -101,26 +158,13 @@ def test_three_consecutive_large_uplinks(
     Buffer telemetry is pulled on demand via CdhCore.tlmSend.SEND_PKT (Health
     packet); requested packets bypass the TlmPacketizer send level.
     """
-    # The GDS only emits a channel update when its value changes, so an
-    # unchanged HiBuffs never re-appears after a SEND_PKT. Carry the
-    # last-known value forward across samples instead of expecting a fresh
-    # update every time.
-    latest = {}
+    latest: dict[str, int] = {}
 
-    def sample(attempts: int = 4):
-        # A single forced packet can be lost to a corrupted frame; retry until
-        # at least one Health packet has ever decoded.
-        for _ in range(attempts):
-            fprime_test_api.send_command(
-                "CdhCore.tlmSend.SEND_PKT", [HEALTH_PACKET_ID, "REALTIME"]
-            )
-            time.sleep(5)
-            for upd in list(fprime_test_api.telemetry_history.retrieve()):
-                name = upd.template.get_full_name()
-                if name.startswith(BUFFER_MANAGER):
-                    latest[name.rsplit(".", 1)[1]] = upd.get_val()
-            if latest:
-                break
+    def sample() -> dict[str, int]:
+        """Pull fresh buffer-pool telemetry and update the carried-forward map."""
+        fresh = _sample_buffer_telemetry(fprime_test_api)
+        latest.update(fresh)
+        return fresh
 
     sample()
     total = latest.get("TotalBuffs")
@@ -136,8 +180,12 @@ def test_three_consecutive_large_uplinks(
         # verdict -- #471 is about the board surviving.
         result = None
         for attempt in range(3):
+            # Unique local path per attempt so a retry cannot overwrite a file
+            # that UplinkerThread is still reading or about to delete.
             local_path = _make_random_file(
-                tmp_path, 1000 * UPLINK_CHUNK_SIZE, f"consec_{i}.bin"
+                tmp_path,
+                1000 * UPLINK_CHUNK_SIZE,
+                f"consec_{i}_attempt_{attempt}.bin",
             )
             result = _uplink_and_verify_crc(
                 fprime_test_api, local_path, f"/consec_{i}.bin", timeout_s=900
@@ -159,11 +207,14 @@ def test_three_consecutive_large_uplinks(
             f"uplink {i}: CRC mismatch even after re-uplink"
         )
 
-        sample()
-        curr = latest.get("CurrBuffs")
+        fresh = sample()
+        curr = fresh.get("CurrBuffs")
         hi = latest.get("HiBuffs")
         print(f"[471-acceptance] after uplink {i}: curr={curr} hi={hi}/{total}")
-        if curr is not None:
+        if total is not None:
+            assert curr is not None, (
+                f"after uplink {i}: no fresh CurrBuffs telemetry received"
+            )
             assert curr == 0, f"after uplink {i}: {curr} buffers not returned (leak)"
         # High-water reaching the pool cap is tolerated: a slow enough SD can
         # transiently saturate any finite pool. The hard criteria are CRC-clean
