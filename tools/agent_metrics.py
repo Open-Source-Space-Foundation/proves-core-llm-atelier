@@ -57,6 +57,8 @@ BENCH_CAUSES = ("pr", "older-bug", "bench-fault", "unproven")
 BENCH_WORKFLOW = "bench.yaml"
 # The jobs that flash and test a board. The build job does not touch one.
 BOARD_JOBS = ("integration-uart", "integration-radio")
+# Matches .github/workflows/bench.yaml timeout-minutes: 30.
+BOARD_JOB_TIMEOUT_SECONDS = 30 * 60
 REVERTS = re.compile(r"This reverts commit ([0-9a-f]{7,40})", re.IGNORECASE)
 _HTTP_STATUS = re.compile(r"\(HTTP (\d{3})\)")
 CLOSES_ISSUE = re.compile(
@@ -312,23 +314,47 @@ def apply_bench_records(pull: PullMetrics, records: list[dict]) -> None:
         pull.bench_records[run_id] = sorted(causes)
 
 
+def _job_timed_out(job: dict) -> bool:
+    """True when a job hit a timeout (reported as timed_out or a >=30m cancelled job)."""
+    conclusion = job.get("conclusion")
+    if conclusion == "timed_out":
+        return True
+    if conclusion != "cancelled":
+        return False
+    started = job.get("started_at")
+    completed = job.get("completed_at")
+    if not isinstance(started, str) or not isinstance(completed, str):
+        return False
+    try:
+        return (
+            _parse_time(completed) - _parse_time(started)
+        ).total_seconds() >= BOARD_JOB_TIMEOUT_SECONDS
+    except (ValueError, TypeError):
+        return False
+
+
 def board_result(jobs: list[dict]) -> bool | None:
-    """True if every non-skipped board job passed, False if any failed/timed out/aborted, None if none ran.
+    """True if every non-skipped board job passed, False if any failed or timed out, None if none finished.
 
     A job that was skipped never reached a board, and GitHub shows a run whose
-    jobs all skipped as green, so it must not count as a pass. A run where all
-    board jobs were cancelled before finishing also returns None, while any
-    timed_out job or any non-success conclusion alongside a finished board job
-    counts as False.
+    jobs all skipped as green, so it must not count as a pass. GitHub reports
+    jobs that hit timeout-minutes as cancelled, so cancelled board jobs whose
+    elapsed time reached BOARD_JOB_TIMEOUT_SECONDS count as False while shorter
+    cancellations (manual cancel or concurrency supersede) return None.
     """
     board = [
-        j.get("conclusion")
+        j
         for j in jobs
         if j.get("name") in BOARD_JOBS and j.get("conclusion") != "skipped"
     ]
-    if not any(c in ("success", "failure", "timed_out") for c in board):
+    if any(
+        _job_timed_out(j) or j.get("conclusion") not in ("success", "cancelled")
+        for j in board
+    ):
+        return False
+    if any(j.get("conclusion") == "cancelled" for j in board):
         return None
-    return all(c == "success" for c in board)
+    return True if board else None
 
 
 def run_kind(run: dict) -> str | None:
@@ -400,17 +426,21 @@ def build_bench_runs(
     runs: dict[int, BenchRun] = {}
     for run in workflow_runs:
         kind = run_kind(run)
+        conclusion = run.get("conclusion")
         # A run that starts while paging shifts the pages, so one can repeat.
         if (
             run["id"] in runs
             or kind is None
-            or run.get("conclusion") not in ("success", "failure", "timed_out")
+            or conclusion not in ("success", "failure", "timed_out", "cancelled")
         ):
             continue
         passed = board_result(jobs_for_run(run["id"]))
         if passed is None:
             continue
-        if passed and run.get("conclusion") != "success":
+        if conclusion == "cancelled":
+            if passed:
+                continue
+        elif passed and conclusion != "success":
             passed = False
         head = run.get("head_sha") or ""
         branch = run.get("head_branch") or ""

@@ -215,8 +215,13 @@ def test_cost_record_without_a_number_is_skipped():
     assert pr.cost_usd == 3.5
 
 
-def job(name, conclusion):
-    return {"name": name, "conclusion": conclusion}
+def job(name, conclusion, started_at=None, completed_at=None):
+    data = {"name": name, "conclusion": conclusion}
+    if started_at is not None:
+        data["started_at"] = started_at
+    if completed_at is not None:
+        data["completed_at"] = completed_at
+    return data
 
 
 def test_bench_run_counts_only_board_jobs_that_ran():
@@ -250,7 +255,29 @@ def test_bench_run_counts_only_board_jobs_that_ran():
         [job("integration-uart", "success"), job("integration-radio", "timed_out")],
         [job("integration-uart", "timed_out"), job("integration-radio", "timed_out")],
         [job("integration-uart", "timed_out"), job("integration-radio", "skipped")],
-        [job("integration-uart", "success"), job("integration-radio", "cancelled")],
+        [
+            job("integration-uart", "success"),
+            job(
+                "integration-radio",
+                "cancelled",
+                "2026-12-24T10:00:00Z",
+                "2026-12-24T10:31:00Z",
+            ),
+        ],
+        [
+            job(
+                "integration-uart",
+                "cancelled",
+                "2026-12-24T10:00:00Z",
+                "2026-12-24T10:31:00Z",
+            ),
+            job(
+                "integration-radio",
+                "cancelled",
+                "2026-12-24T10:00:00Z",
+                "2026-12-24T10:31:00Z",
+            ),
+        ],
         [
             job("integration-uart", "success"),
             job("integration-radio", "action_required"),
@@ -260,6 +287,42 @@ def test_bench_run_counts_only_board_jobs_that_ran():
 )
 def test_board_result_treats_timeouts_and_partial_aborts_as_failed(jobs):
     assert board_result(jobs) is False
+
+
+@pytest.mark.parametrize(
+    "jobs",
+    [
+        [
+            job("integration-uart", "success"),
+            job(
+                "integration-radio",
+                "cancelled",
+                "2026-12-24T10:00:00Z",
+                "2026-12-24T10:02:00Z",
+            ),
+        ],
+        [
+            job(
+                "integration-uart",
+                "cancelled",
+                "2026-12-24T10:00:00Z",
+                "2026-12-24T10:05:00Z",
+            ),
+            job(
+                "integration-radio",
+                "cancelled",
+                "2026-12-24T10:00:00Z",
+                "2026-12-24T10:05:00Z",
+            ),
+        ],
+        [
+            job("integration-uart", "cancelled"),
+            job("integration-radio", "cancelled", "not-a-timestamp", "bad"),
+        ],
+    ],
+)
+def test_board_result_ignores_non_timeout_cancellations(jobs):
+    assert board_result(jobs) is None
 
 
 def test_probes_on_scratch_branches_are_not_bench_results():
@@ -552,6 +615,81 @@ def test_build_bench_runs_handles_timeouts_and_conclusion_guard():
     assert [(r.id, r.kind, r.passed, r.prs) for r in runs] == [
         (101, "batch", False, ()),
         (102, "main", False, (99,)),
+    ]
+
+
+def test_build_bench_runs_distinguishes_cancelled_timeouts_from_manual_cancels():
+    t0 = "2026-12-24T10:00:00Z"
+    t_31m = "2026-12-24T10:31:00Z"
+    t_2m = "2026-12-24T10:02:00Z"
+
+    def make_run(rid, created_at, conclusion):
+        return {
+            "id": rid,
+            "event": "pull_request",
+            "head_branch": "batch/wave-1",
+            "head_sha": f"h{rid}",
+            "created_at": created_at,
+            "conclusion": conclusion,
+        }
+
+    workflow_runs = [
+        # UART timed out as cancelled (31m) + radio succeeded -> failed
+        make_run(201, "2026-12-24T10:00:00Z", "cancelled"),
+        # Both timed out as cancelled (31m) -> failed
+        make_run(202, "2026-12-24T11:00:00Z", "cancelled"),
+        # Manual cancel: UART succeeded + radio cancelled after 2m -> dropped
+        make_run(203, "2026-12-24T12:00:00Z", "cancelled"),
+        # Both cancelled <30m or missing timestamps -> dropped
+        make_run(204, "2026-12-24T13:00:00Z", "cancelled"),
+        make_run(205, "2026-12-24T14:00:00Z", "cancelled"),
+        # Cancelled run whose only non-skipped board job succeeded -> dropped (never passed)
+        make_run(206, "2026-12-24T15:00:00Z", "cancelled"),
+        # Failure run: UART timed out as cancelled (31m) + radio failed -> failed
+        make_run(207, "2026-12-24T16:00:00Z", "failure"),
+    ]
+    jobs = {
+        201: [
+            job("integration-uart", "cancelled", t0, t_31m),
+            job("integration-radio", "success", t0, t_2m),
+        ],
+        202: [
+            job("integration-uart", "cancelled", t0, t_31m),
+            job("integration-radio", "cancelled", t0, t_31m),
+        ],
+        203: [
+            job("integration-uart", "success", t0, t_2m),
+            job("integration-radio", "cancelled", t0, t_2m),
+        ],
+        204: [
+            job("integration-uart", "cancelled", t0, t_2m),
+            job("integration-radio", "cancelled", t0, t_2m),
+        ],
+        205: [
+            job("integration-uart", "cancelled"),
+            job("integration-radio", "cancelled"),
+        ],
+        206: [
+            job("integration-uart", "success", t0, t_2m),
+            job("integration-radio", "skipped"),
+        ],
+        207: [
+            job("integration-uart", "cancelled", t0, t_31m),
+            job("integration-radio", "failure", t0, t_2m),
+        ],
+    }
+    runs = build_bench_runs(
+        workflow_runs,
+        [],
+        {},
+        jobs_for_run=lambda rid: jobs[rid],
+        is_ancestor=lambda _s, _h: False,
+        pulls_for_run=lambda _r: (),
+    )
+    assert [(r.id, r.passed) for r in runs] == [
+        (201, False),
+        (202, False),
+        (207, False),
     ]
 
 
