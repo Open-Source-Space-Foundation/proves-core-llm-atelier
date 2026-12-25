@@ -304,10 +304,10 @@ module ReferenceDeployment {
       rateGroup1Hz.RateGroupMemberOut[19] -> rtcManager.run
       # A sequencer's schedIn queue asserts when full. At 1 Hz its 20 slots outlast the 5 s health-ping FATAL, so a
       # stalled sequencer ends in a health FATAL, not a queue-full assert.
-      rateGroup1Hz.RateGroupMemberOut[22] -> cmdSeq.schedIn
+      rateGroup1Hz.RateGroupMemberOut[20] -> cmdSeq.schedIn
+      rateGroup1Hz.RateGroupMemberOut[21] -> payloadSeq.schedIn
+      rateGroup1Hz.RateGroupMemberOut[22] -> safeModeSeq.schedIn
       rateGroup1Hz.RateGroupMemberOut[23] -> lora.run
-      rateGroup1Hz.RateGroupMemberOut[24] -> payloadSeq.schedIn
-      rateGroup1Hz.RateGroupMemberOut[25] -> safeModeSeq.schedIn
 
       # Storage rate group (1 Hz, low priority): blocking file-system work, kept off the thread that strokes the watchdog
       rateGroupDriver.CycleOut[Ports_RateGroups.rateGroupStorage] -> rateGroupStorage.CycleIn

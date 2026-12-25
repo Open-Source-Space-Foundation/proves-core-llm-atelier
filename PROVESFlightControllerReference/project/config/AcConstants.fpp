@@ -4,7 +4,7 @@
 # ======================================================================
 
 @ Number of rate group member output ports for ActiveRateGroup
-constant ActiveRateGroupOutputPorts = 26
+constant ActiveRateGroupOutputPorts = 25
 
 @ Number of rate group member output ports for PassiveRateGroup
 constant PassiveRateGroupOutputPorts = 10
@@ -26,6 +26,9 @@ constant CmdSplitterPorts = CmdDispatcherSequencePorts
 
 @ Number of static memory allocations
 constant StaticMemoryAllocations = 4
+
+@ Stack size in bytes for every F' task (must fit in Zephyr's CONFIG_DYNAMIC_THREAD_STACK_SIZE)
+constant DefaultTaskStackSize = 4 * 1024
 
 @ Used to ping active components
 constant HealthPingPorts = 25

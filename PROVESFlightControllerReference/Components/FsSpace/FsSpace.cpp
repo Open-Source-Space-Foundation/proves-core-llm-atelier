@@ -19,6 +19,7 @@ FsSpace ::FsSpace(const char* const compName) : FsSpaceComponentBase(compName) {
 FsSpace ::~FsSpace() {}
 
 void FsSpace ::configure(const char* path) {
+    FW_ASSERT((path != nullptr) && (path[0] != '\0'));
     this->m_path = path;
 }
 
@@ -27,13 +28,12 @@ void FsSpace ::configure(const char* path) {
 // ----------------------------------------------------------------------
 
 void FsSpace ::run_handler(FwIndexType portNum, U32 context) {
-    FW_ASSERT(this->m_path != nullptr);
+    FW_ASSERT(this->m_path.length() > 0);
     FwSizeType freeBytes = 0;
     FwSizeType totalBytes = 0;
-    const Os::FileSystem::Status status = Os::FileSystem::getFreeSpace(this->m_path, totalBytes, freeBytes);
+    const Os::FileSystem::Status status = Os::FileSystem::getFreeSpace(this->m_path.toChar(), totalBytes, freeBytes);
     if (status != Os::FileSystem::OP_OK) {
-        this->log_WARNING_LO_FreeSpaceReadFailed(Fw::LogStringArg(this->m_path),
-                                                 static_cast<Os::FileSystemStatus::T>(status));
+        this->log_WARNING_LO_FreeSpaceReadFailed(this->m_path, static_cast<Os::FileSystemStatus::T>(status));
         return;
     }
     this->log_WARNING_LO_FreeSpaceReadFailed_ThrottleClear();

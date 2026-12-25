@@ -11,8 +11,8 @@ module ComCcsdsConfig {
     }
 
     module StackSizes {
-        constant comQueue            = 4 * 1024
-        constant aggregator          = 4 * 1024
+        constant comQueue            = DefaultTaskStackSize
+        constant aggregator          = DefaultTaskStackSize
     }
 
     module Priorities {

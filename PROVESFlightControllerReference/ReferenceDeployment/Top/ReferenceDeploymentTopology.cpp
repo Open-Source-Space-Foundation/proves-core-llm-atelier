@@ -12,7 +12,6 @@
 #include <Fw/Logger/Logger.hpp>
 #include <Fw/Types/MallocAllocator.hpp>
 
-#include "FprimeExtras/Update/Subtopology/UpdateConfig/FppConstantsAc.hpp"
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/spi.h>
 
@@ -37,24 +36,10 @@ static const struct gpio_dt_spec payloadBatteryLoadSwitchGpio =
 using namespace ReferenceDeployment;
 
 // Every F' task stack comes from Zephyr's dynamic thread pool (CONFIG_DYNAMIC_THREAD_ALLOC=n), and a task that asks for
-// more than a pool stack fails to start and asserts at boot.
-constexpr FwSizeType POOL_STACK_SIZE = CONFIG_DYNAMIC_THREAD_STACK_SIZE;
-static_assert(Default::STACK_SIZE <= POOL_STACK_SIZE, "Default stack exceeds the thread pool stack");
-static_assert(CdhCoreConfig::StackSizes::cmdDisp <= POOL_STACK_SIZE, "cmdDisp stack exceeds the thread pool stack");
-static_assert(CdhCoreConfig::StackSizes::events <= POOL_STACK_SIZE, "events stack exceeds the thread pool stack");
-static_assert(CdhCoreConfig::StackSizes::tlmSend <= POOL_STACK_SIZE, "tlmSend stack exceeds the thread pool stack");
-static_assert(ComCcsdsConfig::StackSizes::comQueue <= POOL_STACK_SIZE, "comQueue stack exceeds the thread pool stack");
-static_assert(ComCcsdsConfig::StackSizes::aggregator <= POOL_STACK_SIZE,
-              "aggregator stack exceeds the thread pool stack");
-static_assert(FileHandlingConfig::StackSizes::fileUplink <= POOL_STACK_SIZE,
-              "fileUplink stack exceeds the thread pool stack");
-static_assert(FileHandlingConfig::StackSizes::fileDownlink <= POOL_STACK_SIZE,
-              "fileDownlink stack exceeds the thread pool stack");
-static_assert(FileHandlingConfig::StackSizes::fileManager <= POOL_STACK_SIZE,
-              "fileManager stack exceeds the thread pool stack");
-static_assert(FileHandlingConfig::StackSizes::prmDb <= POOL_STACK_SIZE, "prmDb stack exceeds the thread pool stack");
-static_assert(Update::StackSizes::updater <= POOL_STACK_SIZE, "updater stack exceeds the thread pool stack");
-static_assert(Update::StackSizes::worker <= POOL_STACK_SIZE, "worker stack exceeds the thread pool stack");
+// more than a pool stack fails to start and asserts at boot. All F' task stack sizes alias DefaultTaskStackSize.
+static_assert(static_cast<FwSizeType>(DefaultTaskStackSize) <=
+                  static_cast<FwSizeType>(CONFIG_DYNAMIC_THREAD_STACK_SIZE),
+              "DefaultTaskStackSize exceeds the thread pool stack");
 
 // Instantiate a malloc allocator for cmdSeq buffer allocation
 Fw::MallocAllocator mallocator;

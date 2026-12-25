@@ -7,6 +7,8 @@
 #ifndef Components_FsSpace_HPP
 #define Components_FsSpace_HPP
 
+#include <Fw/Types/String.hpp>
+
 #include "PROVESFlightControllerReference/Components/FsSpace/FsSpaceComponentAc.hpp"
 
 namespace Components {
@@ -24,7 +26,7 @@ class FsSpace final : public FsSpaceComponentBase {
     //! Destroy FsSpace object
     ~FsSpace();
 
-    //! Report the volume that holds `path`. The string must outlive the component.
+    //! Report the volume that holds `path`.
     void configure(const char* path);
 
   private:
@@ -37,7 +39,7 @@ class FsSpace final : public FsSpaceComponentBase {
                      U32 context           //!< The call order
                      ) override;
 
-    const char* m_path = nullptr;
+    Fw::String m_path;
 };
 
 }  // namespace Components

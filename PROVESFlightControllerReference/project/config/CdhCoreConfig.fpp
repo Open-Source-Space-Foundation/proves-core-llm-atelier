@@ -11,9 +11,9 @@ module CdhCoreConfig {
 
 
     module StackSizes {
-        constant cmdDisp     = 4 * 1024
-        constant events      = 4 * 1024
-        constant tlmSend     = 4 * 1024
+        constant cmdDisp     = DefaultTaskStackSize
+        constant events      = DefaultTaskStackSize
+        constant tlmSend     = DefaultTaskStackSize
     }
 
     module Priorities {

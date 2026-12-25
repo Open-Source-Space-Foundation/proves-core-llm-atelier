@@ -83,8 +83,9 @@ enum { WARN = 3, FATAL = 5 };
 namespace ReferenceDeployment_rateGroup1Hz {
 enum { WARN = 3, FATAL = 5 };
 }
-// Runs blocking file-system work, including the uplink sequence-number writes. A FATAL stops the watchdog stroke and
-// the external watchdog resets the board about 44 s later, so a stall resets within FATAL + 45 s. That caps how far
+// Runs blocking file-system work, including the uplink sequence-number writes. A FATAL triggers an immediate warm
+// reboot in FatalHandler (~40 s), or a deferred warm reboot after CONFIG_PROVES_SUPPRESSED_FATAL_REBOOT_S (900 s,
+// ~940 s total) under fault-loop suppression while rateGroup1Hz keeps stroking the watchdog. That caps how far
 // the saved counter can lag accepted frames (TcSecurityDeframer SDD, crash window).
 namespace ReferenceDeployment_rateGroupStorage {
 enum { WARN = 20, FATAL = 40 };
