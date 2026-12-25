@@ -12,27 +12,88 @@
 
 #include "Fw/Types/Assert.hpp"
 #include "Fw/Types/BasicTypes.hpp"
-#include "Os/File.hpp"
 
 namespace Components {
+
+namespace {
+
+// Protocol: <IMG_START><SIZE>[4-byte little-endian uint32]</SIZE>[image data]<IMG_END>
+constexpr char IMG_START_TOKEN[] = "<IMG_START>";
+constexpr char SIZE_TAG_TOKEN[] = "<SIZE>";
+constexpr char SIZE_CLOSE_TAG_TOKEN[] = "</SIZE>";
+constexpr char PONG_TOKEN[] = "PONG";
+
+constexpr U32 IMG_START_LEN = sizeof(IMG_START_TOKEN) - 1;
+constexpr U32 SIZE_TAG_LEN = sizeof(SIZE_TAG_TOKEN) - 1;
+constexpr U32 SIZE_VALUE_LEN = 4;  // little-endian uint32
+constexpr U32 SIZE_CLOSE_TAG_LEN = sizeof(SIZE_CLOSE_TAG_TOKEN) - 1;
+constexpr U32 PONG_LEN = sizeof(PONG_TOKEN) - 1;
+
+constexpr U32 SIZE_TAG_OFFSET = IMG_START_LEN;
+constexpr U32 SIZE_VALUE_OFFSET = SIZE_TAG_OFFSET + SIZE_TAG_LEN;
+constexpr U32 SIZE_CLOSE_TAG_OFFSET = SIZE_VALUE_OFFSET + SIZE_VALUE_LEN;
+constexpr U32 HEADER_SIZE = SIZE_CLOSE_TAG_OFFSET + SIZE_CLOSE_TAG_LEN;  // 28 bytes
+
+//! Bytes kept between chunks while looking for a token: enough for the longest token minus one
+constexpr U32 TOKEN_TAIL = IMG_START_LEN - 1;
+
+static_assert(CameraHandler::PROTOCOL_BUFFER_SIZE >= HEADER_SIZE, "protocol buffer must hold a whole header");
+
+//! Offset of the first occurrence of token in data, or size if there is none
+U32 find(const U8* data, U32 size, const char* token, U32 tokenLen) {
+    for (U32 i = 0; i + tokenLen <= size; ++i) {
+        if (memcmp(&data[i], token, tokenLen) == 0) {
+            return i;
+        }
+    }
+    return size;
+}
+
+//! True when all received bytes after <IMG_START> still match the <SIZE> and </SIZE> tags
+bool headerTagsMatchPrefix(const U8* buf, U32 len) {
+    if (len > SIZE_TAG_OFFSET) {
+        const U32 avail = len - SIZE_TAG_OFFSET;
+        const U32 checkLen = (avail < SIZE_TAG_LEN) ? avail : SIZE_TAG_LEN;
+        if (memcmp(&buf[SIZE_TAG_OFFSET], SIZE_TAG_TOKEN, checkLen) != 0) {
+            return false;
+        }
+    }
+    if (len > SIZE_CLOSE_TAG_OFFSET) {
+        const U32 avail = len - SIZE_CLOSE_TAG_OFFSET;
+        const U32 checkLen = (avail < SIZE_CLOSE_TAG_LEN) ? avail : SIZE_CLOSE_TAG_LEN;
+        if (memcmp(&buf[SIZE_CLOSE_TAG_OFFSET], SIZE_CLOSE_TAG_TOKEN, checkLen) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+// ----------------------------------------------------------------------
+// Default monotonic stall clock
+// ----------------------------------------------------------------------
+
+bool CameraHandler::RawTimeClock::markNow() {
+    return m_mark.now() == Os::RawTime::OP_OK;
+}
+
+bool CameraHandler::RawTimeClock::elapsed(Fw::TimeInterval& out) const {
+    // A monotonic clock on flight (Zephyr uptime), so setting spacecraft time does not end a live transfer
+    Os::RawTime now;
+    return now.now() == Os::RawTime::OP_OK && now.getTimeInterval(m_mark, out) == Os::RawTime::OP_OK;
+}
 
 // ----------------------------------------------------------------------
 // Component construction and destruction
 // ----------------------------------------------------------------------
 
-CameraHandler ::CameraHandler(const char* const compName) : CameraHandlerComponentBase(compName) {}
+CameraHandler ::CameraHandler(const char* const compName, StallClock* clock)
+    : CameraHandlerComponentBase(compName), m_clock(clock != nullptr ? clock : &m_defaultClock) {}
 
 CameraHandler ::~CameraHandler() {
-    // Close file if still open
-    if (m_fileOpen) {
+    if (m_state == RxState::RECEIVING) {
         m_file.close();
-        m_fileOpen = false;
-    }
-
-    U32 count = 0;
-    if (!readImageCount(count)) {
-        count = 0;
-        writeImageCount(count);
     }
 }
 
@@ -41,118 +102,19 @@ CameraHandler ::~CameraHandler() {
 // ----------------------------------------------------------------------
 
 void CameraHandler ::dataIn_handler(FwIndexType portNum, Fw::Buffer& buffer, const Drv::ByteStreamStatus& status) {
-    // Check if we received data successfully
+    // PayloadCom owns the buffer and returns it to the driver
     if (status != Drv::ByteStreamStatus::OP_OK) {
-        // Log error and abort if receiving
-        if (m_receiving && m_fileOpen) {
-            handleFileError();
+        if (m_state == RxState::RECEIVING) {
+            endTransfer(TransferEnd::WRITE_FAILED);
         }
-        // NOTE: PayloadCom will handle buffer return, not us
         return;
     }
-
-    // Check if buffer is valid
     if (!buffer.isValid()) {
         return;
     }
 
-    // Get the data from the buffer (we don't own it, just read it)
-    const U8* data = buffer.getData();
-    U32 dataSize = static_cast<U32>(buffer.getSize());
-
-    // Emit telemetry to track state at entry to handler
-    this->tlmWrite_BytesReceived(m_bytes_received);
-    this->tlmWrite_ExpectedSize(m_expected_size);
-    this->tlmWrite_IsReceiving(m_receiving);
-    this->tlmWrite_FileOpen(m_fileOpen);
-
-    if (m_receiving && m_fileOpen) {
-        // Currently receiving image data - write directly to file
-
-        // Calculate how much to write (don't exceed expected size)
-        U32 remaining = m_expected_size - m_bytes_received;
-        U32 toWrite = (dataSize < remaining) ? dataSize : remaining;
-
-        // Check if we've received all expected data
-        if (m_bytes_received >= m_expected_size) {
-            // Image is complete!
-            finalizeImageTransfer();
-
-            // If there's extra data after the image (e.g., <IMG_END> or next header),
-            // push it to protocol buffer for processing
-            U32 extraBytes = dataSize - toWrite;
-            if (extraBytes > 0) {
-                const U8* extraData = data + toWrite;
-                if (accumulateProtocolData(extraData, extraBytes)) {
-                    processProtocolBuffer();
-                }
-            }
-
-            // Transfer is complete - don't try to write anything more
-            return;
-        }
-
-        // Write chunk to file
-        if (!writeChunkToFile(data, toWrite)) {
-            // Write failed
-            this->log_WARNING_HI_CommandError(Fw::LogStringArg("File write failed"));
-            handleFileError();
-            return;
-        }
-
-        m_bytes_received += toWrite;
-
-        // Emit telemetry after each write
-        this->tlmWrite_BytesReceived(m_bytes_received);
-        this->tlmWrite_ExpectedSize(m_expected_size);
-
-        // Emit progress events at 25%, 50%, 75% milestones
-        if (m_expected_size > 0) {
-            U8 currentPercent = static_cast<U8>((static_cast<U64>(m_bytes_received) * 100) / m_expected_size);
-
-            if (currentPercent >= 25 && m_lastMilestone < 25) {
-                this->log_ACTIVITY_HI_ImageTransferProgress(25, m_bytes_received, m_expected_size);
-                m_lastMilestone = 25;
-            } else if (currentPercent >= 50 && m_lastMilestone < 50) {
-                this->log_ACTIVITY_HI_ImageTransferProgress(50, m_bytes_received, m_expected_size);
-                m_lastMilestone = 50;
-            } else if (currentPercent >= 75 && m_lastMilestone < 75) {
-                this->log_ACTIVITY_HI_ImageTransferProgress(75, m_bytes_received, m_expected_size);
-                m_lastMilestone = 75;
-            }
-        }
-
-    } else {
-        // Not receiving image - accumulate protocol data
-
-        // If protocol buffer is getting too full (> 90%), clear old data
-        // This prevents overflow from text responses that aren't image headers
-        if (m_protocolBufferSize > (PROTOCOL_BUFFER_SIZE * 9 / 10)) {
-            // Keep only last 32 bytes in case header is split
-            if (m_protocolBufferSize > 32) {
-                memmove(m_protocolBuffer, &m_protocolBuffer[m_protocolBufferSize - 32], 32);
-                m_protocolBufferSize = 32;
-            }
-        }
-
-        if (!accumulateProtocolData(data, dataSize)) {
-            // Protocol buffer overflow - clear old data and keep new
-            clearProtocolBuffer();
-            // Try again with cleared buffer
-            if (!accumulateProtocolData(data, dataSize)) {
-                // Still won't fit - just take what we can
-                U32 canFit = PROTOCOL_BUFFER_SIZE;
-                memcpy(m_protocolBuffer, data, canFit);
-                m_protocolBufferSize = canFit;
-            }
-        }
-
-        // Process protocol buffer to detect image headers/commands
-        processProtocolBuffer();
-    }
-
-    // NOTE: Do NOT return buffer here - PayloadCom owns the buffer and will return it
-    // Returning it twice causes buffer management issues
+    expireStalledTransfer();
+    consume(buffer.getData(), static_cast<U32>(buffer.getSize()));
 }
 
 // ----------------------------------------------------------------------
@@ -160,28 +122,45 @@ void CameraHandler ::dataIn_handler(FwIndexType portNum, Fw::Buffer& buffer, con
 // ----------------------------------------------------------------------
 
 void CameraHandler ::TAKE_IMAGE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
-    const char* takeImageCmd = "snap";
-    SEND_COMMAND_cmdHandler(opCode, cmdSeq, Fw::CmdStringArg(takeImageCmd));
+    // While a transfer is open, the next image's bytes would be taken as the rest of this one
+    expireStalledTransfer();
+    if (rejectIfReceiving(opCode, cmdSeq)) {
+        return;
+    }
+    sendCommand(opCode, cmdSeq, Fw::CmdStringArg("snap"));
 }
 
 void CameraHandler ::PING_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
-    if (this->m_receiving) {
-        this->log_WARNING_LO_FailedCommandCurrentlyReceiving();
+    expireStalledTransfer();
+    if (rejectIfReceiving(opCode, cmdSeq)) {
         return;
     }
     this->m_waiting_for_pong = true;
-    const char* pingCmd = "ping";
-    SEND_COMMAND_cmdHandler(opCode, cmdSeq, Fw::CmdStringArg(pingCmd));
+    sendCommand(opCode, cmdSeq, Fw::CmdStringArg("ping"));
 }
 
 void CameraHandler ::SEND_COMMAND_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::CmdStringArg& cmd) {
+    // Raw pass-through is intentionally allowed while RECEIVING for operator recovery/debug
+    expireStalledTransfer();
+    sendCommand(opCode, cmdSeq, cmd);
+}
+
+bool CameraHandler ::rejectIfReceiving(FwOpcodeType opCode, U32 cmdSeq) {
+    if (m_state == RxState::RECEIVING) {
+        this->log_WARNING_LO_FailedCommandCurrentlyReceiving();
+        this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
+        return true;
+    }
+    return false;
+}
+
+void CameraHandler ::sendCommand(FwOpcodeType opCode, U32 cmdSeq, const Fw::CmdStringArg& cmd) {
     // Append newline to command to send to PayloadCom
     Fw::CmdStringArg tempCmd = cmd;
     tempCmd += "\n";
     Fw::Buffer commandBuffer(reinterpret_cast<U8*>(const_cast<char*>(tempCmd.toChar())), tempCmd.length());
 
     // Send command to PayloadCom (which will forward to UART)
-    // ByteStreamData ports require buffer and status
     this->commandOut_out(0, commandBuffer, Drv::ByteStreamStatus::OP_OK);
 
     Fw::LogStringArg logCmd(cmd);
@@ -190,355 +169,207 @@ void CameraHandler ::SEND_COMMAND_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, co
 }
 
 // ----------------------------------------------------------------------
-// Helper method implementations
+// Receiver
 // ----------------------------------------------------------------------
 
-bool CameraHandler ::accumulateProtocolData(const U8* data, U32 size) {
-    // Check if we have space for the new data
-    if (m_protocolBufferSize + size > PROTOCOL_BUFFER_SIZE) {
-        return false;
+void CameraHandler ::consume(const U8* data, U32 size) {
+    while (size > 0) {
+        U32 used = 0;
+        if (m_state == RxState::RECEIVING) {
+            used = writeImageBytes(data, size);
+        } else {
+            // Take what fits; a chunk larger than the buffer is parsed in pieces
+            const U32 space = PROTOCOL_BUFFER_SIZE - m_protocolBufferSize;
+            used = (size < space) ? size : space;
+            memcpy(&m_protocolBuffer[m_protocolBufferSize], data, used);
+            m_protocolBufferSize += used;
+            parseProtocolBuffer();
+        }
+        data += used;
+        size -= used;
     }
-
-    // Copy data into protocol buffer
-    memcpy(&m_protocolBuffer[m_protocolBufferSize], data, size);
-    m_protocolBufferSize += size;
-
-    return true;
 }
 
-void CameraHandler ::processProtocolBuffer() {
-    // Protocol: <IMG_START><SIZE>[4-byte little-endian uint32]</SIZE>[image data]<IMG_END>
+void CameraHandler ::parseProtocolBuffer() {
+    while (m_state == RxState::IDLE) {
+        const U32 pong = find(m_protocolBuffer, m_protocolBufferSize, PONG_TOKEN, PONG_LEN);
+        const U32 start = find(m_protocolBuffer, m_protocolBufferSize, IMG_START_TOKEN, IMG_START_LEN);
 
-    // Search for <IMG_START> anywhere in the buffer (not just at position 0)
-    I32 headerStart = -1;
-
-    // Only search if we have enough bytes for the header marker
-    if (m_protocolBufferSize >= IMG_START_LEN) {
-        for (U32 i = 0; i <= m_protocolBufferSize - IMG_START_LEN; ++i) {
-            if (isImageStartCommand(&m_protocolBuffer[i], m_protocolBufferSize - i)) {
-                headerStart = static_cast<I32>(i);
-                break;
-            }
-        }
-    }
-
-    if (headerStart == -1) {
-        // Check for PONG response (only if buffer has enough bytes)
-        if (m_protocolBufferSize >= PONG_LEN) {
-            for (U32 i = 0; i <= m_protocolBufferSize - PONG_LEN; ++i) {
-                if (isPong(&m_protocolBuffer[i], m_protocolBufferSize - i)) {
-                    if (this->m_waiting_for_pong) {
-                        this->log_ACTIVITY_HI_PongReceived();
-                        this->m_waiting_for_pong = false;
-                    } else {
-                        this->log_WARNING_HI_BadPongReceived();
-                    }
-                    return;
-                }
-            }
-        }
-
-        // No header found - if buffer is nearly full, discard old data
-        // Be aggressive: if buffer is > 50% full and no header, it's probably text responses
-        if (m_protocolBufferSize > (PROTOCOL_BUFFER_SIZE / 2)) {
-            // Keep last 16 bytes in case header is split across chunks
-            if (m_protocolBufferSize > 16) {
-                memmove(m_protocolBuffer, &m_protocolBuffer[m_protocolBufferSize - 16], 16);
-                m_protocolBufferSize = 16;
+        if (pong < start) {
+            if (m_waiting_for_pong) {
+                this->log_ACTIVITY_HI_PongReceived();
+                m_waiting_for_pong = false;
             } else {
-                // Buffer is small enough, just clear it
-                clearProtocolBuffer();
+                this->log_WARNING_HI_BadPongReceived();
             }
-        }
-        return;
-    }
-
-    // Found header start! Discard everything before it
-    if (headerStart > 0) {
-        U32 remaining = m_protocolBufferSize - static_cast<U32>(headerStart);
-        memmove(m_protocolBuffer, &m_protocolBuffer[headerStart], remaining);
-        m_protocolBufferSize = remaining;
-    }
-
-    // Now check if we have the complete header (28 bytes minimum)
-    if (m_protocolBufferSize < HEADER_SIZE) {
-        // Not enough data yet, wait for more
-        return;
-    }
-
-    // Check if we have the complete header
-    if (m_protocolBufferSize >= HEADER_SIZE) {
-        // Check for <IMG_START> at the beginning
-        if (!isImageStartCommand(m_protocolBuffer, m_protocolBufferSize)) {
-            return;  // Not an image header
+            dropProtocolBytes(pong + PONG_LEN);
+            continue;
         }
 
-        // Check for <SIZE> tag after <IMG_START>
-        const char* sizeTag = "<SIZE>";
-        bool hasSizeTag = true;
-
-        for (U32 i = 0; i < SIZE_TAG_LEN; ++i) {
-            if (m_protocolBuffer[SIZE_TAG_OFFSET + i] != static_cast<U8>(sizeTag[i])) {
-                hasSizeTag = false;
-                break;
+        if (start == m_protocolBufferSize) {
+            // No token: keep only a tail that could be the start of one split across chunks
+            if (m_protocolBufferSize > TOKEN_TAIL) {
+                dropProtocolBytes(m_protocolBufferSize - TOKEN_TAIL);
             }
-        }
-
-        if (!hasSizeTag) {
-            return;  // Invalid header
-        }
-
-        // Extract 4-byte size (little-endian)
-        U32 imageSize = 0;
-        imageSize |= static_cast<U32>(m_protocolBuffer[SIZE_VALUE_OFFSET + 0]);
-        imageSize |= static_cast<U32>(m_protocolBuffer[SIZE_VALUE_OFFSET + 1]) << 8;
-        imageSize |= static_cast<U32>(m_protocolBuffer[SIZE_VALUE_OFFSET + 2]) << 16;
-        imageSize |= static_cast<U32>(m_protocolBuffer[SIZE_VALUE_OFFSET + 3]) << 24;
-
-        // Verify </SIZE> tag
-        const char* closeSizeTag = "</SIZE>";
-        bool hasCloseSizeTag = true;
-
-        for (U32 i = 0; i < SIZE_CLOSE_TAG_LEN; ++i) {
-            if (m_protocolBuffer[SIZE_CLOSE_TAG_OFFSET + i] != static_cast<U8>(closeSizeTag[i])) {
-                hasCloseSizeTag = false;
-                break;
-            }
-        }
-
-        if (!hasCloseSizeTag) {
-            return;  // Invalid header
-        }
-
-        // Valid header! Open file immediately for streaming
-        m_receiving = true;
-        m_bytes_received = 0;
-        m_expected_size = imageSize;
-        m_lastMilestone = 0;  // Reset milestone tracking for new transfer
-
-        U32 count = 0;
-
-        // Read image count from file
-        if (!readImageCount(count)) {
-            count = 0;  // If read fails, start from 0
-            writeImageCount(count);
-        }
-
-        // Generate filename - save to root filesystem
-        char filename[64];
-        // Get parameter for image number
-        snprintf(filename, sizeof(filename), "/cam%03d_img_%03d.jpg", this->cam_number, count + 1);
-        m_currentFilename = filename;
-
-        writeImageCount(count + 1);
-
-        // Open file for writing
-        Os::File::Status status = m_file.open(m_currentFilename.c_str(), Os::File::OPEN_WRITE);
-
-        if (status != Os::File::OP_OK) {
-            // Failed to open file
-            this->log_WARNING_HI_CommandError(Fw::LogStringArg("Failed to open file"));
-            m_receiving = false;
-            m_expected_size = 0;
-            clearProtocolBuffer();
             return;
         }
 
-        m_fileOpen = true;
-
-        // Log transfer started event
-        this->log_ACTIVITY_HI_ImageTransferStarted(imageSize);
-
-        // Emit telemetry after opening file
-        this->tlmWrite_BytesReceived(m_bytes_received);
-        this->tlmWrite_ExpectedSize(m_expected_size);
-        this->tlmWrite_IsReceiving(m_receiving);
-        this->tlmWrite_FileOpen(m_fileOpen);
-
-        // NOTE: PayloadCom sends ACK automatically after forwarding data
-        // No need to send ACK here - that's handled by the communication layer
-
-        // Remove header from protocol buffer
-        U32 remainingSize = m_protocolBufferSize - HEADER_SIZE;
-        if (remainingSize > 0) {
-            memmove(m_protocolBuffer, &m_protocolBuffer[HEADER_SIZE], remainingSize);
+        dropProtocolBytes(start);
+        if (!headerTagsMatchPrefix(m_protocolBuffer, m_protocolBufferSize)) {
+            // Corrupted or truncated <IMG_START>: discard it immediately so subsequent PONGs/headers are not trapped
+            this->log_WARNING_HI_InvalidImageHeader(0);
+            dropProtocolBytes(1);
+            continue;
         }
-        m_protocolBufferSize = remainingSize;
+        if (m_protocolBufferSize < HEADER_SIZE) {
+            return;  // Wait for the rest of the header
+        }
 
-        // Write any remaining data (image data) directly to file
-        // NOTE: This should be empty since camera waits for ACK before sending data
-        if (m_protocolBufferSize > 0) {
-            U32 toWrite = (m_protocolBufferSize < m_expected_size) ? m_protocolBufferSize : m_expected_size;
+        const U32 imageSize = static_cast<U32>(m_protocolBuffer[SIZE_VALUE_OFFSET]) |
+                              (static_cast<U32>(m_protocolBuffer[SIZE_VALUE_OFFSET + 1]) << 8) |
+                              (static_cast<U32>(m_protocolBuffer[SIZE_VALUE_OFFSET + 2]) << 16) |
+                              (static_cast<U32>(m_protocolBuffer[SIZE_VALUE_OFFSET + 3]) << 24);
+        if (imageSize == 0 || imageSize > MAX_IMAGE_SIZE) {
+            // Corrupted size: skip this <IMG_START> and look for the next one
+            this->log_WARNING_HI_InvalidImageHeader(imageSize);
+            dropProtocolBytes(1);
+            continue;
+        }
 
-            if (writeChunkToFile(m_protocolBuffer, toWrite)) {
-                m_bytes_received += toWrite;
-
-                // Check if complete already
-                if (m_bytes_received >= m_expected_size) {
-                    finalizeImageTransfer();
-                }
-            } else {
-                handleFileError();
+        dropProtocolBytes(HEADER_SIZE);
+        beginTransfer(imageSize);
+        if (m_state == RxState::RECEIVING) {
+            // Image bytes that arrived with the header
+            if (m_protocolBufferSize > 0) {
+                dropProtocolBytes(writeImageBytes(m_protocolBuffer, m_protocolBufferSize));
             }
-
-            clearProtocolBuffer();
+        } else {
+            // The file did not open, so the image bytes that follow are not protocol data
+            dropProtocolBytes(m_protocolBufferSize);
         }
     }
 }
 
-void CameraHandler ::clearProtocolBuffer() {
-    m_protocolBufferSize = 0;
-    memset(m_protocolBuffer, 0, PROTOCOL_BUFFER_SIZE);
+void CameraHandler ::dropProtocolBytes(U32 count) {
+    FW_ASSERT(count <= m_protocolBufferSize, static_cast<FwAssertArgType>(count),
+              static_cast<FwAssertArgType>(m_protocolBufferSize));
+    memmove(m_protocolBuffer, &m_protocolBuffer[count], m_protocolBufferSize - count);
+    m_protocolBufferSize -= count;
 }
 
-bool CameraHandler ::writeChunkToFile(const U8* data, U32 size) {
-    if (!m_fileOpen || size == 0) {
-        return false;
+U32 CameraHandler ::writeImageBytes(const U8* data, U32 size) {
+    FW_ASSERT(m_state == RxState::RECEIVING);
+    if (size == 0) {
+        return 0;
     }
+    const U32 remaining = m_expected_size - m_bytes_received;
+    const U32 toWrite = (size < remaining) ? size : remaining;
 
-    // Write data to file, handling partial writes
-    U32 totalWritten = 0;
-    const U8* ptr = data;
-
-    while (totalWritten < size) {
-        FwSizeType toWrite = static_cast<FwSizeType>(size - totalWritten);
-        Os::File::Status status = m_file.write(ptr, toWrite, Os::File::WaitType::WAIT);
-
-        if (status != Os::File::OP_OK) {
-            return false;
+    U32 written = 0;
+    while (written < toWrite) {
+        FwSizeType chunk = static_cast<FwSizeType>(toWrite - written);
+        if (m_file.write(&data[written], chunk, Os::File::WaitType::WAIT) != Os::File::OP_OK || chunk == 0) {
+            endTransfer(TransferEnd::WRITE_FAILED);
+            return toWrite;
         }
-
-        // toWrite now contains the actual bytes written
-        totalWritten += static_cast<U32>(toWrite);
-        ptr += toWrite;
+        written += static_cast<U32>(chunk);
     }
+    m_bytes_received += toWrite;
+    (void)m_clock->markNow();
 
-    // Log bytes written
-    // this->log_ACTIVITY_LO_ChunkWritten(totalWritten);
+    // Progress events at 25%, 50%, 75%
+    const U8 percent = static_cast<U8>((static_cast<U64>(m_bytes_received) * 100) / m_expected_size);
+    static const U8 MILESTONES[] = {25, 50, 75};
+    for (const U8 milestone : MILESTONES) {
+        if (percent >= milestone && m_lastMilestone < milestone) {
+            this->log_ACTIVITY_HI_ImageTransferProgress(milestone, m_bytes_received, m_expected_size);
+            m_lastMilestone = milestone;
+            break;
+        }
+    }
+    this->tlmWrite_BytesReceived(m_bytes_received);
 
-    return true;
+    if (m_bytes_received == m_expected_size) {
+        endTransfer(TransferEnd::COMPLETE);
+    }
+    return toWrite;
 }
 
-void CameraHandler ::finalizeImageTransfer() {
-    if (!m_fileOpen) {
+void CameraHandler ::beginTransfer(U32 imageSize) {
+    FW_ASSERT(m_state == RxState::IDLE);
+
+    U32 count = 0;
+    if (!readImageCount(count)) {
+        count = 0;
+    }
+    char filename[64];
+    snprintf(filename, sizeof(filename), IMAGE_PATH_FORMAT, this->cam_number, count + 1);
+    m_currentFilename = filename;
+    writeImageCount(count + 1);
+
+    if (m_file.open(m_currentFilename.c_str(), Os::File::OPEN_WRITE) != Os::File::OP_OK) {
+        this->log_WARNING_HI_CommandError(Fw::LogStringArg("Failed to open file"));
         return;
     }
 
-    // Close the file
+    m_state = RxState::RECEIVING;
+    m_expected_size = imageSize;
+    m_bytes_received = 0;
+    m_lastMilestone = 0;
+    (void)m_clock->markNow();
+    this->log_ACTIVITY_HI_ImageTransferStarted(imageSize);
+    emitTransferTlm();
+}
+
+void CameraHandler ::endTransfer(TransferEnd how) {
+    FW_ASSERT(m_state == RxState::RECEIVING);
     m_file.close();
-    m_fileOpen = false;
+    m_state = RxState::IDLE;
 
-    // Increment success counter
-    m_images_saved++;
+    const Fw::LogStringArg path(m_currentFilename.c_str());
+    switch (how) {
+        case TransferEnd::COMPLETE:
+            m_images_saved++;
+            this->log_ACTIVITY_HI_ImageTransferComplete(path, m_bytes_received);
+            this->tlmWrite_ImagesSaved(m_images_saved);
+            break;
+        case TransferEnd::WRITE_FAILED:
+            m_file_error_count++;
+            this->log_WARNING_HI_CommandError(Fw::LogStringArg("File write error"));
+            this->tlmWrite_FileErrorCount(m_file_error_count);
+            break;
+        case TransferEnd::STALLED:
+            this->log_WARNING_HI_ImageTransferStalled(path, m_bytes_received, m_expected_size);
+            break;
+        default:
+            FW_ASSERT(0, static_cast<FwAssertArgType>(how));
+    }
 
-    // Log transfer complete event with path and size
-    Fw::LogStringArg pathArg(m_currentFilename.c_str());
-    this->log_ACTIVITY_HI_ImageTransferComplete(pathArg, m_bytes_received);
-
-    // NOTE: PayloadCom sends ACK automatically - no need to send here
-
-    // Reset state
-    m_receiving = false;
-    m_bytes_received = 0;
     m_expected_size = 0;
+    m_bytes_received = 0;
     m_lastMilestone = 0;
+    emitTransferTlm();
+}
 
-    // Emit telemetry after finalizing
+void CameraHandler ::expireStalledTransfer() {
+    if (m_state != RxState::RECEIVING) {
+        return;
+    }
+    Fw::TimeInterval idle;
+    if (!m_clock->elapsed(idle)) {
+        return;
+    }
+    if (idle >= Fw::TimeInterval(STALL_TIMEOUT_MS / 1000, (STALL_TIMEOUT_MS % 1000) * 1000)) {
+        endTransfer(TransferEnd::STALLED);
+    }
+}
+
+void CameraHandler ::emitTransferTlm() {
+    const bool receiving = (m_state == RxState::RECEIVING);
     this->tlmWrite_BytesReceived(m_bytes_received);
     this->tlmWrite_ExpectedSize(m_expected_size);
-    this->tlmWrite_IsReceiving(m_receiving);
-    this->tlmWrite_FileOpen(m_fileOpen);
-    this->tlmWrite_ImagesSaved(m_images_saved);
-}
-
-void CameraHandler ::handleFileError() {
-    // Close file if open
-    if (m_fileOpen) {
-        m_file.close();
-        m_fileOpen = false;
-    }
-
-    // Increment error counter
-    m_file_error_count++;
-
-    // Log error
-    this->log_WARNING_HI_CommandError(Fw::LogStringArg("File write error"));
-
-    // Reset state
-    m_receiving = false;
-    m_bytes_received = 0;
-    m_expected_size = 0;
-    m_lastMilestone = 0;
-    clearProtocolBuffer();
-
-    // Emit telemetry after error handling
-    this->tlmWrite_BytesReceived(m_bytes_received);
-    this->tlmWrite_ExpectedSize(m_expected_size);
-    this->tlmWrite_IsReceiving(m_receiving);
-    this->tlmWrite_FileOpen(m_fileOpen);
-    this->tlmWrite_FileErrorCount(m_file_error_count);
-}
-
-I32 CameraHandler ::findImageEndMarker(const U8* data, U32 size) {
-    // Looking for "\n<IMG_END>" or "<IMG_END>"
-    const char* marker = "<IMG_END>";
-
-    if (size < IMG_END_LEN) {
-        return -1;
-    }
-
-    // Search for the marker
-    for (U32 i = 0; i <= size - IMG_END_LEN; ++i) {
-        bool found = true;
-        for (U32 j = 0; j < IMG_END_LEN; ++j) {
-            if (data[i + j] != static_cast<U8>(marker[j])) {
-                found = false;
-                break;
-            }
-        }
-        if (found) {
-            // Found marker at position i
-            // If preceded by newline, back up to before newline
-            if (i > 0 && data[i - 1] == '\n') {
-                return static_cast<I32>(i - 1);
-            }
-            return static_cast<I32>(i);
-        }
-    }
-
-    return -1;  // Not found
-}
-
-bool CameraHandler ::isImageStartCommand(const U8* line, U32 length) {
-    const char* command = "<IMG_START>";
-
-    if (length < IMG_START_LEN) {
-        return false;
-    }
-
-    for (U32 i = 0; i < IMG_START_LEN; ++i) {
-        if (line[i] != static_cast<U8>(command[i])) {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-bool CameraHandler ::isPong(const U8* line, U32 length) {
-    const char* command = "PONG";
-
-    if (length < PONG_LEN) {
-        return false;
-    }
-
-    for (U32 i = 0; i < PONG_LEN; ++i) {
-        if (line[i] != static_cast<U8>(command[i])) {
-            return false;
-        }
-    }
-
-    return true;
+    this->tlmWrite_IsReceiving(receiving);
+    this->tlmWrite_FileOpen(receiving);
 }
 
 bool CameraHandler ::readImageCount(U32& count) {
@@ -580,7 +411,6 @@ bool CameraHandler ::writeImageCount(U32 count) {
     Fw::SerializeStatus serialize_status = serializer.serializeFrom(count);
     FW_ASSERT(serialize_status == Fw::SerializeStatus::FW_SERIALIZE_OK);
 
-    // Open the file for reading, and continue only if successful
     Os::File::Status status = file.open(IMAGE_COUNT_PATH, Os::File::OPEN_CREATE, Os::File::OVERWRITE);
     if (status != Os::File::OP_OK) {
         this->log_WARNING_HI_FileWriteError();
