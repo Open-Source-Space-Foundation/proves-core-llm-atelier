@@ -100,11 +100,19 @@ jobs:
     needs: build
     runs-on:
       - integration
-    timeout-minutes: 30
+    timeout-minutes: 38
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Board state before flashing
+        # Powers the board on with the image the last job left; a board that never comes up on USB, or drops off
+        # again within 50 s, gets the full forensics reading. Never flashes or formats; never fails the job.
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          timeout -k 10 300 ./tools/ci/board-forensics.sh start
 
       - name: Prepare integration runner
         uses: ./.github/actions/integration-prepare
@@ -117,6 +125,15 @@ jobs:
       - name: Run UART Integration Tests
         run: |
           make test-integration
+
+      - name: Board forensics on failure
+        # Before the filesystem format and before the supply goes off: SWD core samples, USB and kernel log,
+        # 90 s of supply current. Never fails the job.
+        if: failure()
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          [ -d board-forensics/end ] || timeout -k 10 260 ./tools/ci/board-forensics.sh end 90
 
       - name: Format Filesystem
         if: always()
@@ -281,6 +298,25 @@ jobs:
           path: yamcs.log
           retention-days: 7
 
+      - name: Board forensics on failure
+        # Before the filesystem format and before the supply goes off: SWD core samples, USB and kernel log,
+        # 90 s of supply current. Never fails the job.
+        if: failure()
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          [ -d board-forensics/end ] || timeout -k 10 260 ./tools/ci/board-forensics.sh end 90
+
+      - name: Upload board forensics
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: board-forensics-uart
+          path: board-forensics
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Power Off Satellite
         if: always()
         run: |
@@ -295,11 +331,19 @@ jobs:
     runs-on:
       - integration
       - integration-radio
-    timeout-minutes: 30
+    timeout-minutes: 38
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Board state before flashing
+        # Powers the board on with the image the last job left; a board that never comes up on USB, or drops off
+        # again within 50 s, gets the full forensics reading. Never flashes or formats; never fails the job.
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          timeout -k 10 300 ./tools/ci/board-forensics.sh start
 
       - name: Prepare integration runner
         uses: ./.github/actions/integration-prepare
@@ -420,6 +464,15 @@ jobs:
         run: |
           make test-integration FILTER="not sync_sequence_number and not format_filesystem and not uart_only" PYTEST_ARGS=--with-radio
 
+      - name: Board forensics on failure
+        # Before the filesystem format and before the supply goes off: SWD core samples, USB and kernel log,
+        # 90 s of supply current. Never fails the job.
+        if: failure()
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          [ -d board-forensics/end ] || timeout -k 10 260 ./tools/ci/board-forensics.sh end 90
+
       - name: Format Filesystem
         if: always()
         env:
@@ -449,6 +502,16 @@ jobs:
             !logs/**/*.xlsx
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Upload board forensics
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: board-forensics-radio
+          path: board-forensics
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Kill GDS & Power Off Satellite
         if: always()
