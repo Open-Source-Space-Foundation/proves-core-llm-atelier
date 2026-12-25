@@ -25,9 +25,24 @@ TEST(Parser, LargeChunkWithHeaderInTail) {
     tester.testLargeChunkWithHeaderInTail();
 }
 
+TEST(Parser, TokenStraddlingProtocolBufferBoundary) {
+    Components::CameraHandlerTester tester;
+    tester.testTokenStraddlingProtocolBufferBoundary();
+}
+
 TEST(Parser, PongIsConsumed) {
     Components::CameraHandlerTester tester;
     tester.testPongIsConsumed();
+}
+
+TEST(Parser, BadPongAndSplitPong) {
+    Components::CameraHandlerTester tester;
+    tester.testBadPongAndSplitPong();
+}
+
+TEST(Parser, PartialHeaderDoesNotTrapPong) {
+    Components::CameraHandlerTester tester;
+    tester.testPartialHeaderDoesNotTrapPong();
 }
 
 TEST(Parser, CorruptHeaderResyncs) {
@@ -35,14 +50,19 @@ TEST(Parser, CorruptHeaderResyncs) {
     tester.testCorruptHeaderResyncs();
 }
 
-TEST(Parser, OversizedHeaderIsRejected) {
+TEST(Parser, HeaderSizeBounds) {
     Components::CameraHandlerTester tester;
-    tester.testOversizedHeaderIsRejected();
+    tester.testHeaderSizeBounds();
 }
 
 TEST(Stall, StalledTransferClosesAndNextImageStarts) {
     Components::CameraHandlerTester tester;
     tester.testStalledTransferClosesAndNextImageStarts();
+}
+
+TEST(Stall, StallTimeoutExactBoundary) {
+    Components::CameraHandlerTester tester;
+    tester.testStallTimeoutExactBoundary();
 }
 
 TEST(Stall, PingAfterStallIsSent) {
@@ -55,14 +75,34 @@ TEST(Stall, SteadyTransferDoesNotStall) {
     tester.testSteadyTransferDoesNotStall();
 }
 
-TEST(Stall, ClockChangeDoesNotEndTransfer) {
+TEST(Stall, ZeroByteChunksDoNotDuplicateTlmOrRefreshStall) {
     Components::CameraHandlerTester tester;
+    tester.testZeroByteChunksDoNotDuplicateTlmOrRefreshStall();
+}
+
+TEST(Stall, ClockChangeDoesNotEndTransfer) {
+    Components::CameraHandlerTester tester(false);
     tester.testClockChangeDoesNotEndTransfer();
 }
 
 TEST(Commands, TakeImageDuringTransferIsRejected) {
     Components::CameraHandlerTester tester;
     tester.testTakeImageDuringTransferIsRejected();
+}
+
+TEST(Commands, SendCommandDuringTransfer) {
+    Components::CameraHandlerTester tester;
+    tester.testSendCommandDuringTransfer();
+}
+
+TEST(Errors, BadByteStreamStatusAbortsTransfer) {
+    Components::CameraHandlerTester tester;
+    tester.testBadByteStreamStatusAbortsTransfer();
+}
+
+TEST(Errors, FileOpenFailureRecovers) {
+    Components::CameraHandlerTester tester;
+    tester.testFileOpenFailureRecovers();
 }
 
 int main(int argc, char** argv) {

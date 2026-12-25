@@ -168,4 +168,3 @@ A shell redirect truncates the file before it writes, so a sample can land in be
 - The LoRa radio has no range, fading or noise. Only its own transmissions cost it uplink frames.
 - The external watchdog is always fitted, as if JP6 were bridged. It reboots the sim 44 s after the toggling stops, the time measured on a v5e bench board.
 - No bootloader runs, so an OTA image written by `FlashWorker` is never swapped in, and `TRIGGER_BOOTLOADER` does nothing and never responds.
-- When the sim exits at `-stop_at`, static destructors run and `CameraHandler`'s destructor crashes the process with exit code 139. Reboots and `kill` are not affected.

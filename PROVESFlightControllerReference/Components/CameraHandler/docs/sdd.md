@@ -22,33 +22,45 @@ Prior to taking a picture, the payload power loadswitch must be activated. Then 
 | dataIn     | Data received from the PayloadCom component             |
 
 ## Component States
-Add component states in the chart below
-| Name        | Description                                           |
-|-------------|-------------------------------------------------------|
-| m_receiving | True when the camera is currently receiving image data |
+| Name    | Description                                                                                      |
+|---------|--------------------------------------------------------------------------------------------------|
+| m_state | Explicit receiver state (`RxState::IDLE` parses protocol tokens; `RxState::RECEIVING` streams image bytes into `m_file`). The image file is open if and only if `m_state == RxState::RECEIVING`. |
 
 ## Commands
-| Name         | Description                                           |
-|--------------|-------------------------------------------------------|
-| PING         | Send a ping to the camera – wait for a response       |
-| TAKE_IMAGE   | Send "snap" command to the payload com component      |
+| Name         | Description                                                |
+|--------------|------------------------------------------------------------|
+| PING         | Send a ping to the camera – wait for a response            |
+| TAKE_IMAGE   | Send "snap" command to the payload com component           |
 | SEND_COMMAND | Send a user-specified command to the payload com component |
 
 ## Events
 | Name | Description |
 |---|---|
-|---|---|
+| CommandError | Failed to send command or perform file open/write during transfer |
+| CommandSuccess | Command forwarded to PayloadCom |
+| ImageTransferStarted | Image transfer began with expected byte size |
+| ImageTransferProgress | Transfer reached 25%, 50%, or 75% progress milestone |
+| ImageTransferComplete | Image transfer completed and file closed |
+| FailedCommandCurrentlyReceiving | Command rejected because an image transfer is in progress |
+| PongReceived | Expected `PONG` received after `PING` |
+| BadPongReceived | Unsolicited `PONG` received |
+| FileWriteError | Failed to write image counter file |
+| FileReadError | Failed to read image counter file |
+| ImageTransferStalled | Active transfer received no bytes for 5 s; partial file closed |
+| InvalidImageHeader | Discarded image header with bad tags or invalid size |
 
 ## Telemetry
 | Name | Description |
 |---|---|
-|---|---|
+| BytesReceived | Number of bytes received so far in the current transfer |
+| ExpectedSize | Expected total size of the image being received |
+| IsReceiving | Whether currently receiving image data |
+| FileOpen | Whether the image file is currently open for writing |
+| FileErrorCount | Total number of file/transfer write errors encountered |
+| ImagesSaved | Total number of images successfully saved |
 
 ## Unit Tests
-Add unit test descriptions in the chart below
-| Name | Description | Output | Coverage |
-|---|---|---|---|
-|---|---|---|---|
+Native F Prime component unit tests live in `test/ut/` (`make test-fprime-ut`, filter `CameraHandler`) covering transfer completion, back-to-back headers, split/boundary protocol parsing, `PONG` handling, corrupt/partial/oversized headers, stall timeout expiration, command guards, and stream/file-open errors.
 
 ## Requirements
 Add requirements in the chart below

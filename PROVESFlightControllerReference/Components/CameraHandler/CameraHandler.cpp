@@ -10,7 +10,6 @@
 #include <cstdio>
 #include <cstring>
 
-#include "Fw/Time/TimeInterval.hpp"
 #include "Fw/Types/Assert.hpp"
 #include "Fw/Types/BasicTypes.hpp"
 
@@ -18,13 +17,30 @@ namespace Components {
 
 namespace {
 
-const U8 IMG_START_TOKEN[] = {'<', 'I', 'M', 'G', '_', 'S', 'T', 'A', 'R', 'T', '>'};
-const U8 SIZE_TAG_TOKEN[] = {'<', 'S', 'I', 'Z', 'E', '>'};
-const U8 SIZE_CLOSE_TAG_TOKEN[] = {'<', '/', 'S', 'I', 'Z', 'E', '>'};
-const U8 PONG_TOKEN[] = {'P', 'O', 'N', 'G'};
+// Protocol: <IMG_START><SIZE>[4-byte little-endian uint32]</SIZE>[image data]<IMG_END>
+constexpr char IMG_START_TOKEN[] = "<IMG_START>";
+constexpr char SIZE_TAG_TOKEN[] = "<SIZE>";
+constexpr char SIZE_CLOSE_TAG_TOKEN[] = "</SIZE>";
+constexpr char PONG_TOKEN[] = "PONG";
+
+constexpr U32 IMG_START_LEN = sizeof(IMG_START_TOKEN) - 1;
+constexpr U32 SIZE_TAG_LEN = sizeof(SIZE_TAG_TOKEN) - 1;
+constexpr U32 SIZE_VALUE_LEN = 4;  // little-endian uint32
+constexpr U32 SIZE_CLOSE_TAG_LEN = sizeof(SIZE_CLOSE_TAG_TOKEN) - 1;
+constexpr U32 PONG_LEN = sizeof(PONG_TOKEN) - 1;
+
+constexpr U32 SIZE_TAG_OFFSET = IMG_START_LEN;
+constexpr U32 SIZE_VALUE_OFFSET = SIZE_TAG_OFFSET + SIZE_TAG_LEN;
+constexpr U32 SIZE_CLOSE_TAG_OFFSET = SIZE_VALUE_OFFSET + SIZE_VALUE_LEN;
+constexpr U32 HEADER_SIZE = SIZE_CLOSE_TAG_OFFSET + SIZE_CLOSE_TAG_LEN;  // 28 bytes
+
+//! Bytes kept between chunks while looking for a token: enough for the longest token minus one
+constexpr U32 TOKEN_TAIL = IMG_START_LEN - 1;
+
+static_assert(CameraHandler::PROTOCOL_BUFFER_SIZE >= HEADER_SIZE, "protocol buffer must hold a whole header");
 
 //! Offset of the first occurrence of token in data, or size if there is none
-U32 find(const U8* data, U32 size, const U8* token, U32 tokenLen) {
+U32 find(const U8* data, U32 size, const char* token, U32 tokenLen) {
     for (U32 i = 0; i + tokenLen <= size; ++i) {
         if (memcmp(&data[i], token, tokenLen) == 0) {
             return i;
@@ -33,18 +49,47 @@ U32 find(const U8* data, U32 size, const U8* token, U32 tokenLen) {
     return size;
 }
 
+//! True when all received bytes after <IMG_START> still match the <SIZE> and </SIZE> tags
+bool headerTagsMatchPrefix(const U8* buf, U32 len) {
+    if (len > SIZE_TAG_OFFSET) {
+        const U32 avail = len - SIZE_TAG_OFFSET;
+        const U32 checkLen = (avail < SIZE_TAG_LEN) ? avail : SIZE_TAG_LEN;
+        if (memcmp(&buf[SIZE_TAG_OFFSET], SIZE_TAG_TOKEN, checkLen) != 0) {
+            return false;
+        }
+    }
+    if (len > SIZE_CLOSE_TAG_OFFSET) {
+        const U32 avail = len - SIZE_CLOSE_TAG_OFFSET;
+        const U32 checkLen = (avail < SIZE_CLOSE_TAG_LEN) ? avail : SIZE_CLOSE_TAG_LEN;
+        if (memcmp(&buf[SIZE_CLOSE_TAG_OFFSET], SIZE_CLOSE_TAG_TOKEN, checkLen) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
+
+// ----------------------------------------------------------------------
+// Default monotonic stall clock
+// ----------------------------------------------------------------------
+
+bool CameraHandler::RawTimeClock::markNow() {
+    return m_mark.now() == Os::RawTime::OP_OK;
+}
+
+bool CameraHandler::RawTimeClock::elapsed(Fw::TimeInterval& out) const {
+    // A monotonic clock on flight (Zephyr uptime), so setting spacecraft time does not end a live transfer
+    Os::RawTime now;
+    return now.now() == Os::RawTime::OP_OK && now.getTimeInterval(m_mark, out) == Os::RawTime::OP_OK;
+}
 
 // ----------------------------------------------------------------------
 // Component construction and destruction
 // ----------------------------------------------------------------------
 
-CameraHandler ::CameraHandler(const char* const compName) : CameraHandlerComponentBase(compName) {
-    static_assert(sizeof(IMG_START_TOKEN) == IMG_START_LEN, "IMG_START_LEN");
-    static_assert(sizeof(SIZE_TAG_TOKEN) == SIZE_TAG_LEN, "SIZE_TAG_LEN");
-    static_assert(sizeof(SIZE_CLOSE_TAG_TOKEN) == SIZE_CLOSE_TAG_LEN, "SIZE_CLOSE_TAG_LEN");
-    static_assert(sizeof(PONG_TOKEN) == PONG_LEN, "PONG_LEN");
-}
+CameraHandler ::CameraHandler(const char* const compName, StallClock* clock)
+    : CameraHandlerComponentBase(compName), m_clock(clock != nullptr ? clock : &m_defaultClock) {}
 
 CameraHandler ::~CameraHandler() {
     if (m_state == RxState::RECEIVING) {
@@ -70,9 +115,6 @@ void CameraHandler ::dataIn_handler(FwIndexType portNum, Fw::Buffer& buffer, con
 
     expireStalledTransfer();
     consume(buffer.getData(), static_cast<U32>(buffer.getSize()));
-    if (m_state == RxState::RECEIVING) {
-        (void)m_lastRxTime.now();
-    }
 }
 
 // ----------------------------------------------------------------------
@@ -82,29 +124,37 @@ void CameraHandler ::dataIn_handler(FwIndexType portNum, Fw::Buffer& buffer, con
 void CameraHandler ::TAKE_IMAGE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
     // While a transfer is open, the next image's bytes would be taken as the rest of this one
     expireStalledTransfer();
-    if (m_state == RxState::RECEIVING) {
-        this->log_WARNING_LO_FailedCommandCurrentlyReceiving();
-        this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
+    if (rejectIfReceiving(opCode, cmdSeq)) {
         return;
     }
-    const char* takeImageCmd = "snap";
-    SEND_COMMAND_cmdHandler(opCode, cmdSeq, Fw::CmdStringArg(takeImageCmd));
+    sendCommand(opCode, cmdSeq, Fw::CmdStringArg("snap"));
 }
 
 void CameraHandler ::PING_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
     expireStalledTransfer();
-    if (m_state == RxState::RECEIVING) {
-        this->log_WARNING_LO_FailedCommandCurrentlyReceiving();
+    if (rejectIfReceiving(opCode, cmdSeq)) {
         return;
     }
     this->m_waiting_for_pong = true;
-    const char* pingCmd = "ping";
-    SEND_COMMAND_cmdHandler(opCode, cmdSeq, Fw::CmdStringArg(pingCmd));
+    sendCommand(opCode, cmdSeq, Fw::CmdStringArg("ping"));
 }
 
 void CameraHandler ::SEND_COMMAND_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, const Fw::CmdStringArg& cmd) {
+    // Raw pass-through is intentionally allowed while RECEIVING for operator recovery/debug
     expireStalledTransfer();
+    sendCommand(opCode, cmdSeq, cmd);
+}
 
+bool CameraHandler ::rejectIfReceiving(FwOpcodeType opCode, U32 cmdSeq) {
+    if (m_state == RxState::RECEIVING) {
+        this->log_WARNING_LO_FailedCommandCurrentlyReceiving();
+        this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
+        return true;
+    }
+    return false;
+}
+
+void CameraHandler ::sendCommand(FwOpcodeType opCode, U32 cmdSeq, const Fw::CmdStringArg& cmd) {
     // Append newline to command to send to PayloadCom
     Fw::CmdStringArg tempCmd = cmd;
     tempCmd += "\n";
@@ -165,6 +215,12 @@ void CameraHandler ::parseProtocolBuffer() {
         }
 
         dropProtocolBytes(start);
+        if (!headerTagsMatchPrefix(m_protocolBuffer, m_protocolBufferSize)) {
+            // Corrupted or truncated <IMG_START>: discard it immediately so subsequent PONGs/headers are not trapped
+            this->log_WARNING_HI_InvalidImageHeader(0);
+            dropProtocolBytes(1);
+            continue;
+        }
         if (m_protocolBufferSize < HEADER_SIZE) {
             return;  // Wait for the rest of the header
         }
@@ -173,12 +229,8 @@ void CameraHandler ::parseProtocolBuffer() {
                               (static_cast<U32>(m_protocolBuffer[SIZE_VALUE_OFFSET + 1]) << 8) |
                               (static_cast<U32>(m_protocolBuffer[SIZE_VALUE_OFFSET + 2]) << 16) |
                               (static_cast<U32>(m_protocolBuffer[SIZE_VALUE_OFFSET + 3]) << 24);
-        const bool tagsValid =
-            memcmp(&m_protocolBuffer[SIZE_TAG_OFFSET], SIZE_TAG_TOKEN, SIZE_TAG_LEN) == 0 &&
-            memcmp(&m_protocolBuffer[SIZE_CLOSE_TAG_OFFSET], SIZE_CLOSE_TAG_TOKEN, SIZE_CLOSE_TAG_LEN) == 0;
-
-        if (!tagsValid || imageSize == 0 || imageSize > MAX_IMAGE_SIZE) {
-            // Corrupted header: skip this <IMG_START> and look for the next one
+        if (imageSize == 0 || imageSize > MAX_IMAGE_SIZE) {
+            // Corrupted size: skip this <IMG_START> and look for the next one
             this->log_WARNING_HI_InvalidImageHeader(imageSize);
             dropProtocolBytes(1);
             continue;
@@ -188,7 +240,9 @@ void CameraHandler ::parseProtocolBuffer() {
         beginTransfer(imageSize);
         if (m_state == RxState::RECEIVING) {
             // Image bytes that arrived with the header
-            dropProtocolBytes(writeImageBytes(m_protocolBuffer, m_protocolBufferSize));
+            if (m_protocolBufferSize > 0) {
+                dropProtocolBytes(writeImageBytes(m_protocolBuffer, m_protocolBufferSize));
+            }
         } else {
             // The file did not open, so the image bytes that follow are not protocol data
             dropProtocolBytes(m_protocolBufferSize);
@@ -205,6 +259,9 @@ void CameraHandler ::dropProtocolBytes(U32 count) {
 
 U32 CameraHandler ::writeImageBytes(const U8* data, U32 size) {
     FW_ASSERT(m_state == RxState::RECEIVING);
+    if (size == 0) {
+        return 0;
+    }
     const U32 remaining = m_expected_size - m_bytes_received;
     const U32 toWrite = (size < remaining) ? size : remaining;
 
@@ -218,6 +275,7 @@ U32 CameraHandler ::writeImageBytes(const U8* data, U32 size) {
         written += static_cast<U32>(chunk);
     }
     m_bytes_received += toWrite;
+    (void)m_clock->markNow();
 
     // Progress events at 25%, 50%, 75%
     const U8 percent = static_cast<U8>((static_cast<U64>(m_bytes_received) * 100) / m_expected_size);
@@ -258,7 +316,7 @@ void CameraHandler ::beginTransfer(U32 imageSize) {
     m_expected_size = imageSize;
     m_bytes_received = 0;
     m_lastMilestone = 0;
-    (void)m_lastRxTime.now();
+    (void)m_clock->markNow();
     this->log_ACTIVITY_HI_ImageTransferStarted(imageSize);
     emitTransferTlm();
 }
@@ -297,13 +355,11 @@ void CameraHandler ::expireStalledTransfer() {
     if (m_state != RxState::RECEIVING) {
         return;
     }
-    // A monotonic clock, so setting the spacecraft time does not end a live transfer
-    Os::RawTime now;
     Fw::TimeInterval idle;
-    if (now.now() != Os::RawTime::OP_OK || now.getTimeInterval(m_lastRxTime, idle) != Os::RawTime::OP_OK) {
+    if (!m_clock->elapsed(idle)) {
         return;
     }
-    if (idle >= Fw::TimeInterval(m_stallTimeoutMs / 1000, (m_stallTimeoutMs % 1000) * 1000)) {
+    if (idle >= Fw::TimeInterval(STALL_TIMEOUT_MS / 1000, (STALL_TIMEOUT_MS % 1000) * 1000)) {
         endTransfer(TransferEnd::STALLED);
     }
 }
