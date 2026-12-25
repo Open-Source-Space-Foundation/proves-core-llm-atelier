@@ -145,6 +145,12 @@ class ModeManagerTester final : public ModeManagerGTestBase {
     void testEntryAtOrAboveRecoveryFallsBackToDefaults();
     void testZeroDebounceAndCommLossFallBackToDefaults();
 
+    //! Non-finite voltage thresholds (+/-Inf, NaN) fall back to defaults
+    void testNonFiniteVoltageParamsFallBackToDefaults();
+
+    //! Uninitialized parameters (before loadParameters()) fall back to defaults without asserting
+    void testUninitModeParamsFallBackToDefaults();
+
   private:
     // ----------------------------------------------------------------------
     // Handler overrides for typed from ports

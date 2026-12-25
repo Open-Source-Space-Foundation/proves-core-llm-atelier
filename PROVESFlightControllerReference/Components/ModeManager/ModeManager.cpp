@@ -7,6 +7,7 @@
 #include "PROVESFlightControllerReference/Components/ModeManager/ModeManager.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "Fw/Time/Time.hpp"
@@ -14,9 +15,6 @@
 #include "ModeManager.hpp"
 
 namespace Components {
-
-// C++14 needs the out-of-line definition of an odr-used static constexpr member
-constexpr ModeManager::ModeParameters ModeManager::DEFAULT_MODE_PARAMETERS;
 
 // ----------------------------------------------------------------------
 // Component construction and destruction
@@ -65,7 +63,8 @@ void ModeManager ::run_handler(FwIndexType portNum, U32 context) {
     const ModeParameters params = this->getModeParameters();
 
     // Mode-specific voltage monitoring
-    if (this->m_mode == SystemMode::NORMAL) {
+    const SystemMode currentMode = this->m_mode.load();
+    if (currentMode == SystemMode::NORMAL) {
         // Low-voltage protection for normal mode -> safe mode entry:
         // - Threshold: configurable via SafeModeEntryVoltage parameter (default 6.7V)
         // - Debounce: configurable via SafeModeDebounceSeconds parameter (default 10s)
@@ -85,7 +84,7 @@ void ModeManager ::run_handler(FwIndexType portNum, U32 context) {
         // Reset recovery counter when in normal mode
         this->m_recoveryVoltageCounter = 0;
 
-    } else if (this->m_mode == SystemMode::SAFE_MODE) {
+    } else if (currentMode == SystemMode::SAFE_MODE) {
         // Auto-recovery from safe mode (only if reason is LOW_BATTERY):
         // - Threshold: configurable via SafeModeRecoveryVoltage parameter (default 8.0V)
         // - Debounce: configurable via SafeModeDebounceSeconds parameter (default 10s)
@@ -114,7 +113,7 @@ void ModeManager ::run_handler(FwIndexType portNum, U32 context) {
     this->commandLossCheck(params.commLossSeconds);
 
     // Update telemetry
-    this->tlmWrite_CurrentMode(static_cast<U8>(this->m_mode));
+    this->tlmWrite_CurrentMode(static_cast<U8>(this->m_mode.load()));
     this->tlmWrite_CurrentSafeModeReason(this->m_safeModeReason);
     this->tlmWrite_SafeModeEntryCount(this->m_safeModeEntryCount);
     this->tlmWrite_VoltageReadFailures(this->m_voltageReadFailures);
@@ -126,7 +125,7 @@ void ModeManager ::forceSafeMode_handler(FwIndexType portNum, const Components::
     if (reason == Components::SafeModeReason::NONE) {
         effectiveReason = Components::SafeModeReason::EXTERNAL_REQUEST;
     }
-    if (this->m_mode == SystemMode::SAFE_MODE) {
+    if (this->m_mode.load() == SystemMode::SAFE_MODE) {
         this->log_WARNING_LO_SafeModeRequestIgnored();
         return;
     }
@@ -166,7 +165,7 @@ void ModeManager ::completeSequence_handler(FwIndexType portNum,
 Components::SystemMode ModeManager ::getMode_handler(FwIndexType portNum) {
     // Return the current system mode
     // Convert internal C++ enum to FPP-generated enum type
-    return static_cast<Components::SystemMode::T>(this->m_mode);
+    return static_cast<Components::SystemMode::T>(this->m_mode.load());
 }
 
 void ModeManager ::prepareForReboot_handler(FwIndexType portNum) {
@@ -187,7 +186,7 @@ void ModeManager ::prepareForReboot_handler(FwIndexType portNum) {
     }
 
     PersistentState state;
-    state.mode = static_cast<U8>(this->m_mode);
+    state.mode = static_cast<U8>(this->m_mode.load());
     state.safeModeEntryCount = this->m_safeModeEntryCount;
     state.safeModeReason = static_cast<U8>(this->m_safeModeReason);
     state.cleanShutdown = 1;  // Mark as clean shutdown
@@ -218,7 +217,7 @@ void ModeManager ::packetRouted_handler(FwIndexType portNum) {
 
 void ModeManager ::FORCE_SAFE_MODE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
     // Already in safe mode - idempotent success that keeps the original reason
-    if (this->m_mode == SystemMode::NORMAL) {
+    if (this->m_mode.load() == SystemMode::NORMAL) {
         this->log_ACTIVITY_HI_ManualSafeModeEntry();
         this->enterSafeMode(Components::SafeModeReason::GROUND_COMMAND, SafeModeSequence::RUN);
     }
@@ -227,7 +226,7 @@ void ModeManager ::FORCE_SAFE_MODE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
 
 void ModeManager ::EXIT_SAFE_MODE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
     // Already in NORMAL mode - idempotent success (older startup sequences send this on every boot)
-    if (this->m_mode == SystemMode::SAFE_MODE) {
+    if (this->m_mode.load() == SystemMode::SAFE_MODE) {
         this->log_ACTIVITY_HI_ExitingSafeMode();
         this->exitSafeMode();
     }
@@ -235,7 +234,7 @@ void ModeManager ::EXIT_SAFE_MODE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
 }
 
 void ModeManager ::GET_CURRENT_MODE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
-    Components::SystemMode fppMode = static_cast<Components::SystemMode::T>(this->m_mode);
+    Components::SystemMode fppMode = static_cast<Components::SystemMode::T>(this->m_mode.load());
     this->log_ACTIVITY_LO_CurrentModeReading(fppMode);
     this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::OK);
 }
@@ -268,19 +267,20 @@ void ModeManager ::loadState() {
             const bool reasonValid = Components::SafeModeReason::isValid(state.safeModeReason);
             if (modeValid && reasonValid) {
                 // Valid mode and reason - restore state
-                this->m_mode = static_cast<SystemMode>(state.mode);
+                const SystemMode restoredMode = static_cast<SystemMode>(state.mode);
+                this->m_mode.store(restoredMode);
                 this->m_safeModeEntryCount = state.safeModeEntryCount;
                 this->m_safeModeReason = static_cast<Components::SafeModeReason::T>(state.safeModeReason);
 
                 // Check for unintended reboot:
                 // If cleanShutdown flag is NOT set (0) and we were in NORMAL mode,
                 // this indicates an unintended reboot (crash, watchdog, power loss, etc.)
-                if (state.cleanShutdown == 0 && this->m_mode == SystemMode::NORMAL) {
+                if (state.cleanShutdown == 0 && restoredMode == SystemMode::NORMAL) {
                     unintendedReboot = true;
                 }
 
                 // Restore physical hardware state to match loaded mode
-                if (this->m_mode == SystemMode::SAFE_MODE) {
+                if (restoredMode == SystemMode::SAFE_MODE) {
                     // Turn off non-critical components to match safe mode state
                     this->turnOffNonCriticalComponents();
 
@@ -338,7 +338,7 @@ void ModeManager ::loadState() {
 }
 
 void ModeManager ::useDefaultState() {
-    this->m_mode = SystemMode::NORMAL;
+    this->m_mode.store(SystemMode::NORMAL);
     this->m_safeModeEntryCount = 0;
     this->m_safeModeReason = Components::SafeModeReason::NONE;
     this->turnOnComponents();
@@ -356,7 +356,7 @@ void ModeManager ::saveState() {
     }
 
     PersistentState state;
-    state.mode = static_cast<U8>(this->m_mode);
+    state.mode = static_cast<U8>(this->m_mode.load());
     state.safeModeEntryCount = this->m_safeModeEntryCount;
     state.safeModeReason = static_cast<U8>(this->m_safeModeReason);
     state.cleanShutdown = 0;  // Default to unclean - only prepareForReboot sets this to 1
@@ -378,11 +378,12 @@ void ModeManager ::saveState() {
 
 void ModeManager ::enterSafeMode(Components::SafeModeReason reason, SafeModeSequence sequence) {
     // The single NORMAL -> SAFE_MODE transition. A second entry would overwrite the reason and recount the entry.
-    FW_ASSERT(this->m_mode == SystemMode::NORMAL, static_cast<FwAssertArgType>(this->m_mode));
+    const SystemMode prevMode = this->m_mode.load();
+    FW_ASSERT(prevMode == SystemMode::NORMAL, static_cast<FwAssertArgType>(prevMode));
     if (sequence == SafeModeSequence::RUN) {
         this->runSafeModeSequence();
     }
-    this->m_mode = SystemMode::SAFE_MODE;
+    this->m_mode.store(SystemMode::SAFE_MODE);
     this->m_safeModeEntryCount++;
     this->m_safeModeReason = reason;
 
@@ -418,7 +419,7 @@ void ModeManager ::enterSafeMode(Components::SafeModeReason reason, SafeModeSequ
     this->turnOffNonCriticalComponents();
 
     // Update telemetry
-    this->tlmWrite_CurrentMode(static_cast<U8>(this->m_mode));
+    this->tlmWrite_CurrentMode(static_cast<U8>(this->m_mode.load()));
     this->tlmWrite_SafeModeEntryCount(this->m_safeModeEntryCount);
     this->tlmWrite_CurrentSafeModeReason(this->m_safeModeReason);
 
@@ -430,15 +431,16 @@ void ModeManager ::enterSafeMode(Components::SafeModeReason reason, SafeModeSequ
 
 void ModeManager ::exitSafeMode() {
     // The single SAFE_MODE -> NORMAL transition; callers log why it happened
-    FW_ASSERT(this->m_mode == SystemMode::SAFE_MODE, static_cast<FwAssertArgType>(this->m_mode));
-    this->m_mode = SystemMode::NORMAL;
+    const SystemMode prevMode = this->m_mode.load();
+    FW_ASSERT(prevMode == SystemMode::SAFE_MODE, static_cast<FwAssertArgType>(prevMode));
+    this->m_mode.store(SystemMode::NORMAL);
     this->m_safeModeReason = Components::SafeModeReason::NONE;  // Clear reason on exit
 
     // Turn on components (restore normal operation)
     this->turnOnComponents();
 
     // Update telemetry
-    this->tlmWrite_CurrentMode(static_cast<U8>(this->m_mode));
+    this->tlmWrite_CurrentMode(static_cast<U8>(this->m_mode.load()));
     this->tlmWrite_CurrentSafeModeReason(this->m_safeModeReason);
 
     this->broadcastMode();
@@ -448,7 +450,7 @@ void ModeManager ::exitSafeMode() {
 }
 
 void ModeManager ::broadcastMode() {
-    const Components::SystemMode fppMode = static_cast<Components::SystemMode::T>(this->m_mode);
+    const Components::SystemMode fppMode = static_cast<Components::SystemMode::T>(this->m_mode.load());
     for (FwIndexType i = 0; i < this->getNum_modeChanged_OutputPorts(); i++) {
         if (this->isConnected_modeChanged_OutputPort(i)) {
             this->modeChanged_out(i, fppMode);
@@ -485,58 +487,82 @@ F32 ModeManager ::getCurrentVoltage(bool& valid) {
     return static_cast<F32>(voltage);
 }
 
+ModeManager::ModeParameters ModeManager ::defaultModeParameters() {
+    return {static_cast<F32>(DEFAULT_SAFE_MODE_ENTRY_VOLTAGE), static_cast<F32>(DEFAULT_SAFE_MODE_RECOVERY_VOLTAGE),
+            DEFAULT_SAFE_MODE_DEBOUNCE_SECONDS, DEFAULT_COMM_LOSS_TIME_SECONDS};
+}
+
 ModeManager::ModeParameters ModeManager ::getModeParameters() {
-    Fw::ParamValid paramValid;
+    const auto isUsable = [](Fw::ParamValid valid) {
+        return (valid == Fw::ParamValid::VALID) || (valid == Fw::ParamValid::DEFAULT);
+    };
+
+    Fw::ParamValid entryValid;
+    Fw::ParamValid recoveryValid;
+    Fw::ParamValid debounceValid;
+    Fw::ParamValid commLossValidStatus;
+
     ModeParameters params;
-    params.entryVoltage = this->paramGet_SafeModeEntryVoltage(paramValid);
-    params.recoveryVoltage = this->paramGet_SafeModeRecoveryVoltage(paramValid);
-    params.debounceSeconds = this->paramGet_SafeModeDebounceSeconds(paramValid);
-    const Fw::TimeIntervalValue commLossPeriod = this->paramGet_COMM_LOSS_TIME(paramValid);
-    FW_ASSERT(paramValid == Fw::ParamValid::VALID || paramValid == Fw::ParamValid::DEFAULT);
+    params.entryVoltage = this->paramGet_SafeModeEntryVoltage(entryValid);
+    params.recoveryVoltage = this->paramGet_SafeModeRecoveryVoltage(recoveryValid);
+    params.debounceSeconds = this->paramGet_SafeModeDebounceSeconds(debounceValid);
+    const Fw::TimeIntervalValue commLossPeriod = this->paramGet_COMM_LOSS_TIME(commLossValidStatus);
     params.commLossSeconds = commLossPeriod.get_seconds();
 
-    // Entry at or above recovery flaps the mode every debounce period, a zero debounce is no debounce and a zero
-    // COMM_LOSS_TIME power-cycles on the first tick of every boot. prmDb keeps a bad set across reboots, so each
-    // invalid group (the three voltage parameters, or COMM_LOSS_TIME) falls back to its defaults on its own.
-    const bool voltageValid = (params.recoveryVoltage > params.entryVoltage) && (params.debounceSeconds >= 1);
-    const bool commLossValid = (params.commLossSeconds >= 1);
+    // Entry at or above recovery flaps the mode every debounce period, non-finite voltages disable entry or
+    // recovery, a zero debounce is no debounce and a zero COMM_LOSS_TIME power-cycles on the first tick of every
+    // boot. prmDb keeps a bad set across reboots, so each invalid group (the three voltage parameters, or
+    // COMM_LOSS_TIME) falls back to its defaults on its own.
+    const bool voltageValid = isUsable(entryValid) && isUsable(recoveryValid) && isUsable(debounceValid) &&
+                              std::isfinite(params.entryVoltage) && std::isfinite(params.recoveryVoltage) &&
+                              (params.recoveryVoltage > params.entryVoltage) && (params.debounceSeconds >= 1);
+    const bool commLossValid = isUsable(commLossValidStatus) && (params.commLossSeconds >= 1);
     if (voltageValid && commLossValid) {
         this->log_WARNING_HI_ModeParametersInvalid_ThrottleClear();
         return params;
     }
     this->log_WARNING_HI_ModeParametersInvalid(params.entryVoltage, params.recoveryVoltage, params.debounceSeconds,
                                                params.commLossSeconds);
+    const ModeParameters defaults = defaultModeParameters();
     if (!voltageValid) {
-        params.entryVoltage = DEFAULT_MODE_PARAMETERS.entryVoltage;
-        params.recoveryVoltage = DEFAULT_MODE_PARAMETERS.recoveryVoltage;
-        params.debounceSeconds = DEFAULT_MODE_PARAMETERS.debounceSeconds;
+        params.entryVoltage = defaults.entryVoltage;
+        params.recoveryVoltage = defaults.recoveryVoltage;
+        params.debounceSeconds = defaults.debounceSeconds;
     }
     if (!commLossValid) {
-        params.commLossSeconds = DEFAULT_MODE_PARAMETERS.commLossSeconds;
+        params.commLossSeconds = defaults.commLossSeconds;
     }
     return params;
 }
 
 void ModeManager::commandLossCheck(U32 commLossSeconds) {
-    // Protect against concurrent access to command loss state
-    Os::ScopeLock lock(this->m_commandLossMutex);
-
-    if (this->m_commandLossCounter >= commLossSeconds && !this->m_commandLossDebounce) {
-        // Debounce so we don't repeatedly re-trigger command loss behavior
-        this->m_commandLossDebounce = true;
-
-        // Telemeter the command loss duration
-        U32 commandLossDuration = this->m_commandLossCounter;
-        this->log_WARNING_HI_CommandLossDetected(commandLossDuration);
-
-        // Already in safe mode: keep its reason (a LOW_BATTERY reason must keep its auto recovery)
-        if (this->m_mode == SystemMode::NORMAL) {
-            this->enterSafeMode(Components::SafeModeReason::COMMAND_LOSS, SafeModeSequence::RUN);
+    bool triggered = false;
+    U32 commandLossDuration = 0;
+    {
+        // Hold m_commandLossMutex only across counter/debounce access so enterSafeMode() I/O and
+        // downstream port calls never stall packetRouted_handler
+        Os::ScopeLock lock(this->m_commandLossMutex);
+        if (this->m_commandLossCounter >= commLossSeconds && !this->m_commandLossDebounce) {
+            // Debounce so we don't repeatedly re-trigger command loss behavior
+            this->m_commandLossDebounce = true;
+            commandLossDuration = this->m_commandLossCounter;
+            triggered = true;
         }
-
-        // Stop the watchdog to trigger a hardware power cycle as a last resort for recovery
-        this->stopWatchdog_out(0);
     }
+
+    if (!triggered) {
+        return;
+    }
+
+    this->log_WARNING_HI_CommandLossDetected(commandLossDuration);
+
+    // Already in safe mode: keep its reason (a LOW_BATTERY reason must keep its auto recovery)
+    if (this->m_mode.load() == SystemMode::NORMAL) {
+        this->enterSafeMode(Components::SafeModeReason::COMMAND_LOSS, SafeModeSequence::RUN);
+    }
+
+    // Stop the watchdog to trigger a hardware power cycle as a last resort for recovery
+    this->stopWatchdog_out(0);
 }
 
 }  // namespace Components
