@@ -45,6 +45,11 @@ TEST(Error, CooldownWaitsForCoilsOff) {
     tester.testCooldownWaitsForCoilsOff();
 }
 
+TEST(Error, CooldownSettlingStartsAfterCoilsOff) {
+    Components::DetumbleManagerTester tester;
+    tester.testCooldownSettlingStartsAfterCoilsOff();
+}
+
 TEST(Error, FailedStartIsReportedAndStopped) {
     Components::DetumbleManagerTester tester;
     tester.testFailedStartIsReportedAndStopped();

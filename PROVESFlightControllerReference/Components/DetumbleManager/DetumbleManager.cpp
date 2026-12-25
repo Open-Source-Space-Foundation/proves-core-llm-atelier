@@ -455,6 +455,12 @@ void DetumbleManager ::parameterLoaded(FwPrmIdType id, Fw::ParamValid valid) {
 }
 
 void DetumbleManager ::stateCooldownActions() {
+    // Wait for every coil to stop before starting the settling timer, so a coil that took retries to stop
+    // still gets a full COOLDOWN_DURATION of quiet magnetic field before the next sensing cycle
+    if (this->anyCoilEnergized()) {
+        return;
+    }
+
     Fw::ParamValid isValid;
 
     // Perform actions upon entering COOLDOWN state
@@ -463,14 +469,13 @@ void DetumbleManager ::stateCooldownActions() {
     // Get cooldown duration from parameter
     Fw::TimeIntervalValue cooldown_duration_param = this->paramGet_COOLDOWN_DURATION(isValid);
 
-    // Calculate elapsed torquing duration
+    // Calculate elapsed cooldown duration
     Fw::Time current_time = this->getTime();
     Fw::TimeInterval cooldown_duration = Fw::TimeInterval(this->m_cooldown_start_time, current_time);
     const Fw::TimeInterval required_cooldown_duration = toTimeInterval(cooldown_duration_param);
 
-    // Exit COOLDOWN once the duration has elapsed and every coil is off, so no coil corrupts the next readings
-    if (Fw::TimeInterval::compare(cooldown_duration, required_cooldown_duration) == Fw::TimeInterval::GT &&
-        !this->anyCoilEnergized()) {
+    // Exit COOLDOWN once the settling duration has elapsed
+    if (Fw::TimeInterval::compare(cooldown_duration, required_cooldown_duration) == Fw::TimeInterval::GT) {
         this->stateExitCooldownActions();
     }
 }
