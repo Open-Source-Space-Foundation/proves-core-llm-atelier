@@ -86,6 +86,8 @@ jobs:
           date -u +%T
           timeout -k 10 260 ./tools/ci/board-forensics.sh end 10
           date -u +%T
+          grep '^VERDICT' board-forensics/end/swd.txt
+          grep -qE '^VERDICT (running|idle)' board-forensics/end/swd.txt
 
       - name: After - NO_OP, same boot count, board time moved on
         env:
