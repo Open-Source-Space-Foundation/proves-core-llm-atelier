@@ -37,6 +37,7 @@ Mode enum values: SAFE_MODE=1, NORMAL=2
 import json
 import logging
 import time
+import warnings
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -788,11 +789,65 @@ def _set_param(fprime_test_api: IntegrationTestAPI, name: str, value: str):
     )
 
 
+_TRIGGER_SENDS = 3
+_DISPATCHED = "CdhCore.cmdDisp.OpCodeDispatched"
+_UPLINK_GAP = "apidManager.UnexpectedSequenceCount"
+_SEQUENCE_COUNT_MODULUS = 16384  # 14-bit CCSDS space packet sequence count
+
+
+def _events_since(fprime_test_api: IntegrationTestAPI, start: int, name_suffix: str):
+    history = fprime_test_api.get_event_test_history().retrieve(start)
+    return [
+        e for e in history if e.get_template().get_full_name().endswith(name_suffix)
+    ]
+
+
+def _report_resend(message: str):
+    logger.warning(message)
+    warnings.warn(message, stacklevel=3)
+
+
 def _trigger_param(fprime_test_api: IntegrationTestAPI, name: str, value: str):
-    """Set a parameter once, keeping the histories, so the event it causes stays visible."""
-    fprime_test_api.send_and_assert_command(
-        f"{component}.{name.upper()}_PRM_SET", [value], timeout=10
-    )
+    """Set a parameter, keeping the histories, so the event it causes stays visible.
+
+    A send that gets no OpCodeDispatched back is resent, up to 3 sends in all. A resend counts
+    only when the board's ApidManager reports the uplink sequence gap the lost frame left, so a
+    board that heard the command and went quiet still fails.
+    """
+    command = f"{component}.{name.upper()}_PRM_SET"
+    opcode = fprime_test_api.translate_command_name(command)
+    for send in range(1, _TRIGGER_SENDS + 1):
+        sent_at = fprime_test_api.get_event_test_history().size()
+        try:
+            fprime_test_api.send_and_assert_command(command, [value], timeout=10)
+        except AssertionError:
+            dispatched = [
+                e
+                for e in _events_since(fprime_test_api, sent_at, _DISPATCHED)
+                if e.args[0].val == opcode
+            ]
+            if dispatched or send == _TRIGGER_SENDS:
+                raise
+            _report_resend(
+                f"{command} {value}: no OpCodeDispatched for send {send}, resending"
+            )
+            continue
+        if send > 1:
+            # The gap must be exactly the frames this helper lost. A reboot restarts the
+            # board's count and a frame the board heard leaves none, so neither passes.
+            gaps = [
+                e
+                for e in _events_since(fprime_test_api, sent_at, _UPLINK_GAP)
+                if (e.args[0].val - e.args[1].val) % _SEQUENCE_COUNT_MODULUS == send - 1
+            ]
+            assert gaps, (
+                f"{command}: send {send} was answered but the board reported no uplink gap of"
+                f" {send - 1} frame(s), so the earlier sends were not all lost on the link"
+            )
+            _report_resend(
+                f"{command}: uplink frame loss confirmed by {gaps[0].get_str()}"
+            )
+        return
 
 
 def _start_watchdog(fprime_test_api: IntegrationTestAPI):
@@ -915,6 +970,9 @@ def test_safe_14_invalid_mode_parameters_fall_back_to_defaults(
         fprime_test_api, "SafeModeEntryVoltage", _PARAM_DEFAULTS["SafeModeEntryVoltage"]
     )
     time.sleep(2)
+    # Sent 2 s after a reply, this command overlapped the board's next downlink frame (one per
+    # 2.1 s on the half-duplex LoRa link) and was lost. Send right behind a fresh reply instead.
+    assert get_current_mode(fprime_test_api) == MODE_NORMAL
     fprime_test_api.clear_histories()
     try:
         _trigger_param(
