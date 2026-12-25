@@ -141,6 +141,46 @@ TEST(Persistence, RestoreCorruptReasonValue) {
     tester.testRestoreCorruptReasonValue();
 }
 
+TEST(CommandLoss, InLowBatteryKeepsReason) {
+    Components::ModeManagerTester tester;
+    tester.testCommandLossInLowBatteryKeepsReason();
+}
+
+TEST(Voltage, FailedReadSkipsLowBatteryCheck) {
+    Components::ModeManagerTester tester;
+    tester.testFailedVoltageReadSkipsLowBatteryCheck();
+}
+
+TEST(Voltage, FailedReadDoesNotAutoRecover) {
+    Components::ModeManagerTester tester;
+    tester.testFailedVoltageReadDoesNotAutoRecover();
+}
+
+TEST(Parameters, DefaultsMatchFpp) {
+    Components::ModeManagerTester tester;
+    tester.testDefaultModeParametersMatchFpp();
+}
+
+TEST(Parameters, EntryAtOrAboveRecoveryFallsBackToDefaults) {
+    Components::ModeManagerTester tester;
+    tester.testEntryAtOrAboveRecoveryFallsBackToDefaults();
+}
+
+TEST(Parameters, ZeroDebounceAndCommLossFallBackToDefaults) {
+    Components::ModeManagerTester tester;
+    tester.testZeroDebounceAndCommLossFallBackToDefaults();
+}
+
+TEST(Parameters, NonFiniteVoltageParamsFallBackToDefaults) {
+    Components::ModeManagerTester tester;
+    tester.testNonFiniteVoltageParamsFallBackToDefaults();
+}
+
+TEST(Parameters, UninitModeParamsFallBackToDefaults) {
+    Components::ModeManagerTester tester(true);
+    tester.testUninitModeParamsFallBackToDefaults();
+}
+
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

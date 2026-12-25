@@ -14,16 +14,17 @@ The Detumble Manager is designed to be scheduled periodically to drive its inter
 - **COOLDOWN** – wait for sensors and the magnetic environment to settle after a torque command.
 - **SENSING_ANGULAR_VELOCITY** – read angular velocity magnitude, compare against configurable thresholds, and select a detumble strategy (IDLE, BDOT, or HYSTERESIS).
 - **SENSING_MAGNETIC_FIELD** – collect a fixed window of magnetic field samples for the B-Dot controller.
-- **ACTUATING_BDOT** – command magnetorquers using a dipole moment computed by the internal B-Dot controller.
-- **ACTUATING_HYSTERESIS** – command magnetorquers using a bang‑bang hysteresis strategy along a selected axis.
+- **ACTUATING_BDOT** – hold the drive levels computed by the internal B-Dot controller for `TORQUE_DURATION`, then stop the coils.
+- **ACTUATING_HYSTERESIS** – hold full drive along the `HYSTERESIS_AXIS` for `TORQUE_DURATION`, then stop the coils.
+
+Both actuating states send each coil its drive level once, when the pulse starts. The DRV2605 holds a level until it is stopped. Outside these two states every coil is off: the component retries a failed stop on every run until it succeeds, reports `MagnetorquerStopFailed` once per coil when its stops start failing, and stays in COOLDOWN until every coil is off. A failed magnetometer read empties the B-Dot sample set, because the derivative stencil needs evenly spaced samples.
 
 ### Typical Usage
 
 1. The component is instantiated and initialized during system startup.
 2. Parameters are loaded (mode, thresholds, timing, coil properties).
-3. The deployment calls `configure()` in the component configuration phase to cache coil parameters and publish related telemetry.
-4. The scheduler periodically calls the `run` port.
-5. On each run:
+3. The scheduler periodically calls the `run` port.
+4. On each run:
    - The component checks the operating mode (DISABLED or AUTO).
      - The state machine executes COOLDOWN, SENSING_ANGULAR_VELOCITY, SENSING_MAGNETIC_FIELD, ACTUATING_BDOT, or ACTUATING_HYSTERESIS actions.
      - When appropriate, it requests:
@@ -43,13 +44,15 @@ classDiagram
         class DetumbleManager {
             + DetumbleManager(const char* compName)
             + ~DetumbleManager()
-            + configure(): void
             - run_handler(FwIndexType portNum, U32 context): void
             - setMode_handler(FwIndexType portNum, const DetumbleMode& mode): void
             - systemModeChanged_handler(FwIndexType portNum, const SystemMode& mode): void
             - SET_MODE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq, DetumbleMode mode): void
-            - startMagnetorquers(I8 x_plus, I8 x_minus, I8 y_plus, I8 y_minus, I8 z_minus): void
+            - startCoil(MagnetorquerCoil coil, I8 drive_level): Fw::Success
+            - stopCoil(MagnetorquerCoil coil): Fw::Success
+            - startMagnetorquers(DriveLevels drive_levels): void
             - stopMagnetorquers(): void
+            - resetCycle(): void
             - stateCooldownActions(): void
             - stateEnterCooldownActions(): void
             - stateExitCooldownActions(): void
@@ -57,10 +60,8 @@ classDiagram
             - stateEnterSensingAngularVelocityActions(): void
             - stateExitSensingAngularVelocityActions(F64 angular_velocity_magnitude_deg_sec): void
             - stateSensingMagneticFieldActions(): void
-            - stateActuatingBDotActions(): void
-            - stateEnterActuatingBDotActions(): void
-            - stateExitActuatingBDotActions(): void
-            - stateActuatingHysteresisActions(): void
+            - beginTorque(DriveLevels drive_levels, DetumbleState actuating_state): void
+            - stateActuatingActions(): void
             - m_bdot: BDot
             - m_strategy_selector: StrategySelector
             - m_x_plus_magnetorquer: Magnetorquer
@@ -93,16 +94,14 @@ classDiagram
         + BDot()
         + ~BDot()
         + getMagneticMoment() double[3]
-        + configure(gain: double, magnetometer_sampling_period: microseconds, rate_group_max_period: microseconds) void
+        + configure(gain: double, min_sample_spacing: microseconds) void
         + addSample(magnetic_field: double[3], timestamp: microseconds) void
         + samplingComplete() bool
-        + getTimeBetweenSamples() microseconds
+        + getSampleSpacing() microseconds
         + emptySampleSet() void
         - computeBDot() double[3]
-        - getMagnitude() double
         - m_gain: double
-        - m_magnetometer_sampling_period: microseconds
-        - m_rate_group_max_period: microseconds
+        - m_min_sample_spacing: microseconds
         - m_sampling_set: Sample[5]
         - m_sample_count: size_t
     }
@@ -113,33 +112,24 @@ classDiagram
 ```mermaid
 classDiagram
     class Magnetorquer {
-        + Magnetorquer()
-        + ~Magnetorquer()
-        + dipoleMomentToCurrent(dipole_moment_component: double) int8
-        - getCoilArea() double
+        + Magnetorquer(turns: double, area: double, voltage: double, resistance: double, direction_sign: DirectionSign)
+        + rectangleArea(width: double, length: double)$ double
+        + circleArea(diameter: double)$ double
+        + magneticMomentToCurrent(magnetic_moment_component: double) int8
         - getMaxCoilCurrent() double
         - computeTargetCurrent(dipole_moment_component: double) double
-        - computeClampedCurrent(target_current: double) int8
-        + m_turns: double
-        + m_voltage: double
-        + m_resistance: double
-        + m_direction_sign: DirectionSign
-        + m_shape: CoilShape
-        + m_width: double
-        + m_length: double
-        + m_diameter: double
-    }
-    class CoilShape {
-        <<enumeration>>
-        RECTANGULAR
-        CIRCULAR
+        - computeClampedCurrent(target_current: double) double
+        - m_turns: double
+        - m_area: double
+        - m_voltage: double
+        - m_resistance: double
+        - m_direction_sign: DirectionSign
     }
     class DirectionSign {
         <<enumeration>>
         POSITIVE
         NEGATIVE
     }
-    Magnetorquer -- CoilShape
     Magnetorquer -- DirectionSign
 ```
 
@@ -532,8 +522,10 @@ We set the default `k` gain constant to $3.0 \ s$ in this reference deployment, 
   - `TORQUE_DURATION` (Fw.TimeIntervalValue): Duration of a single torque actuation.
 
 - **Coil configuration (per axis/coil)**
-  - Voltage, resistance, number of turns, dimensions, and shape.
-  - A full set exists for X+, X−, Y+, Y−, and Z− coils.
+  - Voltage, resistance and dimensions for each of the X+, X−, Y+, Y− and Z− coils, and turns per axis.
+  - The X and Y coils are rectangular (width and length); the Z− coil is circular (diameter).
+  - Each B-Dot pulse builds its coils from the parameters as they are then, so a coil parameter set in flight applies to the next pulse without a reboot.
+  - A `COOLDOWN_DURATION` or `TORQUE_DURATION` whose `useconds` is 1,000,000 or more is read as the longer interval: `{0, 1500000}` is 1.5 s.
 
 - **Key telemetry**
   - `Mode` (DetumbleMode): Current operating mode.
@@ -544,7 +536,7 @@ We set the default `k` gain constant to $3.0 \ s$ in this reference deployment, 
     - `CooldownDurationParam`, `TorqueDurationParam`, and measured `TorqueDuration`.
     - `TimeBetweenMagneticFieldReadings`.
   - `AngularVelocityMagnitude` (F64): Emits the magnitude of angular velocity used in the strategy selector for the operator awareness in the beacon.
-  - Per-coil configuration telemetry for all coils (voltage, resistance, turns, geometry, shape).
+  - Coil configuration telemetry (voltage, resistance, geometry per coil; turns per axis), written when a parameter is set.
 
 - **Events**
     - `DetumbleStarted`: Logged when a detumble cycle starts, with the current angular velocity magnitude.
@@ -567,8 +559,8 @@ sequenceDiagram
 
     Scheduler->>DetumbleManager: run()
     alt OPERATING_MODE == DISABLED
-        DetumbleManager->>MTQ: x*/y*/z*Stop
-        note right of DetumbleManager: State reset to COOLDOWN
+        DetumbleManager->>MTQ: x*/y*/z*Stop (each coil that may be on)
+        note right of DetumbleManager: Samples and timers cleared, state reset to COOLDOWN
     else AUTO
         opt COOLDOWN
             DetumbleManager->>DetumbleManager: stateCooldownActions()
@@ -589,9 +581,13 @@ sequenceDiagram
                      DetumbleManager->>DetumbleManager: log DetumbleCompleted
                      note right of DetumbleManager: Stay in SENSING_ANGULAR_VELOCITY, no torquing
                 else Strategy == BDOT
+                    DetumbleManager->>MagSource: magneticFieldSamplingPeriodGet()
+                    MagSource-->>DetumbleManager: sampling period, status
+                    DetumbleManager->>DetumbleManager: BDot.configure(gain, sampling_period), emptySampleSet()
                     DetumbleManager->>DetumbleManager: log DetumbleStarted
                     note right of DetumbleManager: Transition to SENSING_MAGNETIC_FIELD
                 else Strategy == HYSTERESIS
+                    DetumbleManager->>MTQ: x*/y*/z*Start(full drive along HYSTERESIS_AXIS)
                     DetumbleManager->>DetumbleManager: log DetumbleStarted
                     note right of DetumbleManager: Transition to ACTUATING_HYSTERESIS
                 end
@@ -608,33 +604,19 @@ sequenceDiagram
                     DetumbleManager->>DetumbleManager: BDot.addSample(B, timestamp)
                 end
             end
-            note right of DetumbleManager: When sample window full, transition to ACTUATING_BDOT
+            note right of DetumbleManager: Reads closer than one magnetometer output period are dropped
+            DetumbleManager->>DetumbleManager: dipole = BDot.getMagneticMoment() (spacing from sample timestamps)
+            DetumbleManager->>MTQ: x*/y*/z*Start(drive levels from dipole), once
+            note right of DetumbleManager: Transition to ACTUATING_BDOT
         end
 
-        opt ACTUATING_BDOT
-            DetumbleManager->>DetumbleManager: stateEnterActuatingBDotActions()
-            DetumbleManager->>MagSource: magneticFieldSamplingPeriodGet()
-            MagSource-->>DetumbleManager: sampling period, status
-            alt retrieval failed
-                DetumbleManager->>DetumbleManager: log MagneticFieldSamplingPeriodRetrievalFailed
-            else
-                DetumbleManager->>DetumbleManager: BDot.configure(gain, sampling_period)
-                DetumbleManager->>DetumbleManager: dipole = BDot.getMagneticMoment()
-                DetumbleManager->>MTQ: x*/y*/z*Start(currents from dipole)
-                DetumbleManager->>timeCaller: getTime()
-                timeCaller-->>DetumbleManager: current time
-                alt torque interval elapsed (TORQUE_DURATION)
-                    DetumbleManager->>MTQ: x*/y*/z*Stop
-                    DetumbleManager->>DetumbleManager: BDot.emptySampleSet()
-                    note right of DetumbleManager: Transition to COOLDOWN
-                end
+        opt ACTUATING_BDOT or ACTUATING_HYSTERESIS
+            DetumbleManager->>timeCaller: getTime()
+            timeCaller-->>DetumbleManager: current time
+            alt torque interval elapsed (TORQUE_DURATION)
+                DetumbleManager->>MTQ: x*/y*/z*Stop
+                note right of DetumbleManager: Transition to COOLDOWN
             end
-        end
-
-        opt ACTUATING_HYSTERESIS
-            DetumbleManager->>DetumbleManager: read HYSTERESIS_AXIS param
-            DetumbleManager->>MTQ: x*/y*/z*Start(saturated currents along axis)
-            note right of DetumbleManager: Immediately transition to COOLDOWN
         end
     end
 ```
@@ -651,8 +633,10 @@ sequenceDiagram
 | Hysteresis Strategy         | The component shall employ a hysteresis (bang-bang) strategy when the angular velocity exceeds the `BDOT_MAX_THRESHOLD`. | Verify that the Hysteresis strategy is selected when angular velocity is high. |
 | B-Dot Strategy              | The component shall employ a B-Dot strategy when the angular velocity is within the active range (above deadband, below `BDOT_MAX_THRESHOLD`). | Verify that the B-Dot strategy is selected when angular velocity is in the intermediate range. |
 | Cooldown Timing             | After TORQUING, the component shall remain in COOLDOWN for at least `COOLDOWN_DURATION` before SENSING. | Instrument time via `timeCaller` and observe state changes.  |
-| Parameter Telemetry         | Coil configuration parameters shall be telemetered for all coils after configuration.                   | Call `configure()` and verify coil telemetry channels.       |
+| Parameter Telemetry         | Setting a parameter shall emit its own `*ParamSet` event and telemetry channel, and no other parameter's. | Component UT: setting a deadband threshold emits one event. |
 | Error Reporting             | The component shall emit warning events when angular velocity or magnetic field retrieval fails.         | Force non-success return codes and observe events.           |
+| Actuator Faults             | The component shall report a coil whose start or stop fails, and retry a failed stop every run until it succeeds. | Component UT: a failing stop port is called again on the next run. |
+| Bounded Torque              | Every torque pulse, B-Dot or hysteresis, shall end with the coils stopped after `TORQUE_DURATION`.      | Component UT: coils stopped before COOLDOWN.                 |
 
 
 ## Change Log
@@ -660,3 +644,4 @@ sequenceDiagram
 | Date       | Description                                                                 |
 | ---------- | --------------------------------------------------------------------------- |
 | 2025-12-20 | Initial design document drafted for Detumble Manager component             |
+| 2026-12-24 | B-Dot uses measured sample spacing; deadband holds across ticks; DISABLED stops coils and clears the cycle; hysteresis pulses end after `TORQUE_DURATION`; coil start/stop failures reported and stops retried |

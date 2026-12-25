@@ -24,7 +24,7 @@ TEST(BDotTest, SamplingCompleteAndTimeDelta) {
     }
 
     EXPECT_TRUE(bdot.samplingComplete());
-    EXPECT_EQ(bdot.getTimeBetweenSamples(), SAMPLING_PERIOD_US * 4);
+    EXPECT_EQ(bdot.getSampleSpacing(), SAMPLING_PERIOD_US);
 }
 
 TEST(BDotTest, MagneticMomentLinearXAxis) {
@@ -109,4 +109,86 @@ TEST(BDotTest, EmptySampleSetCanBeReused) {
     }
 
     EXPECT_TRUE(bdot.samplingComplete());
+}
+
+namespace {
+// Feeds BDot reads of a field ramping at slope_x G/s on X, one read every read_period, until the set is full.
+// Returns the number of reads it took.
+std::size_t fillWithRamp(BDot& bdot,
+                         double slope_x,
+                         std::chrono::microseconds start,
+                         std::chrono::microseconds read_period) {
+    std::size_t reads = 0;
+    while (!bdot.samplingComplete() && reads < 100) {
+        const std::chrono::microseconds t = start + read_period * static_cast<long long>(reads);
+        bdot.addSample({slope_x * static_cast<double>((t - start).count()) / 1e6, 0.0, 0.0}, t);
+        reads++;
+    }
+    return reads;
+}
+}  // namespace
+
+// DetumbleManager reads once per 50 Hz tick, so samples are 20 ms apart even though the
+// magnetometer outputs every 10 ms. The derivative must use the 20 ms the samples really span.
+TEST(BDotTest, DerivativeUsesMeasuredSampleSpacing) {
+    BDot bdot;
+    const double gain = 1.0;
+    bdot.configure(gain, SAMPLING_PERIOD_US);
+
+    fillWithRamp(bdot, 10.0, std::chrono::microseconds(0), std::chrono::microseconds(20000));
+
+    EXPECT_EQ(bdot.getSampleSpacing(), std::chrono::microseconds(20000));
+    EXPECT_NEAR(bdot.getMagneticMoment()[0], -gain * 10.0, 1e-6);
+}
+
+// A 10 Hz magnetometer read every 20 ms returns the same reading several times. Only reads at least
+// one output period apart are new samples.
+TEST(BDotTest, ReadsFasterThanTheMagnetometerOutputAreDropped) {
+    BDot bdot;
+    const double gain = 1.0;
+    bdot.configure(gain, std::chrono::microseconds(100000));
+
+    const std::size_t reads = fillWithRamp(bdot, 10.0, std::chrono::microseconds(0), std::chrono::microseconds(20000));
+
+    EXPECT_EQ(reads, 21u);
+    EXPECT_EQ(bdot.getSampleSpacing(), std::chrono::microseconds(100000));
+    EXPECT_NEAR(bdot.getMagneticMoment()[0], -gain * 10.0, 1e-6);
+}
+
+// Sample times are full Fw::Time values: hours of uptime, or an epoch time base, exceed 2^32 microseconds.
+TEST(BDotTest, TimestampsBeyond32BitMicroseconds) {
+    BDot bdot;
+    const double gain = 2.0;
+    bdot.configure(gain, SAMPLING_PERIOD_US);
+
+    const std::chrono::microseconds epoch_2026 = std::chrono::seconds(1798000000);
+    fillWithRamp(bdot, 4.0, epoch_2026, std::chrono::microseconds(20000));
+
+    EXPECT_EQ(bdot.getSampleSpacing(), std::chrono::microseconds(20000));
+    EXPECT_NEAR(bdot.getMagneticMoment()[0], -gain * 4.0, 1e-6);
+}
+
+// A clock that steps backwards mid-set would make the spacing negative. The set starts over instead.
+TEST(BDotTest, ClockSteppingBackwardsStartsANewSet) {
+    BDot bdot;
+    bdot.configure(1.0, SAMPLING_PERIOD_US);
+
+    bdot.addSample({0.0, 0.0, 0.0}, std::chrono::microseconds(5000000));
+    bdot.addSample({0.0, 0.0, 0.0}, std::chrono::microseconds(5020000));
+    fillWithRamp(bdot, 10.0, std::chrono::microseconds(1000000), std::chrono::microseconds(20000));
+
+    EXPECT_EQ(bdot.getSampleSpacing(), std::chrono::microseconds(20000));
+    EXPECT_NEAR(bdot.getMagneticMoment()[0], -10.0, 1e-6);
+}
+
+TEST(BDotTest, IncompleteSetGivesZeroMoment) {
+    BDot bdot;
+    bdot.configure(1.0, SAMPLING_PERIOD_US);
+    bdot.addSample({1.0, 2.0, 3.0}, std::chrono::microseconds(0));
+    bdot.addSample({2.0, 3.0, 4.0}, std::chrono::microseconds(20000));
+
+    const auto moment = bdot.getMagneticMoment();
+    EXPECT_EQ(moment[0], 0.0);
+    EXPECT_EQ(moment[1], 0.0);
+    EXPECT_EQ(moment[2], 0.0);
 }

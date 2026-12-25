@@ -20,14 +20,11 @@ class ModeManagerTester final : public ModeManagerGTestBase {
 
     // Maximum size of histories storing events, telemetry, and port outputs.
     // Sized for the 10-second default debounce tests (20+ rate group ticks,
-    // each writing three telemetry channels); History asserts on overflow.
+    // each writing four telemetry channels); History asserts on overflow.
     static const FwSizeType MAX_HISTORY_SIZE = 100;
 
     // Instance ID supplied to the component instance under test
     static const FwEnumStoreType TEST_INSTANCE_ID = 0;
-
-    // Queue depth supplied to the component instance under test
-    static const FwSizeType TEST_INSTANCE_QUEUE_DEPTH = 10;
 
     // State file the component uses in UT builds (relative, so it lands in
     // the current working directory; see ModeManager::STATE_FILE_PATH)
@@ -141,6 +138,18 @@ class ModeManagerTester final : public ModeManagerGTestBase {
     //! An invalid persisted reason value falls back to defaults with a
     //! load-corrupt-reason warning
     void testRestoreCorruptReasonValue();
+    void testCommandLossInLowBatteryKeepsReason();
+    void testFailedVoltageReadSkipsLowBatteryCheck();
+    void testFailedVoltageReadDoesNotAutoRecover();
+    void testDefaultModeParametersMatchFpp();
+    void testEntryAtOrAboveRecoveryFallsBackToDefaults();
+    void testZeroDebounceAndCommLossFallBackToDefaults();
+
+    //! Non-finite voltage thresholds (+/-Inf, NaN) fall back to defaults
+    void testNonFiniteVoltageParamsFallBackToDefaults();
+
+    //! Uninitialized parameters (before loadParameters()) fall back to defaults without asserting
+    void testUninitModeParamsFallBackToDefaults();
 
   private:
     // ----------------------------------------------------------------------
@@ -148,7 +157,8 @@ class ModeManagerTester final : public ModeManagerGTestBase {
     // ----------------------------------------------------------------------
 
     //! Override for from_voltageGet: records history and returns m_voltage
-    F64 from_voltageGet_handler(FwIndexType portNum  //!< The port number
+    F64 from_voltageGet_handler(FwIndexType portNum,  //!< The port number
+                                Fw::Success& valid    //!< Set from m_voltageValid
                                 ) override;
 
   private:
@@ -193,6 +203,9 @@ class ModeManagerTester final : public ModeManagerGTestBase {
 
     //! Voltage returned to the component from the from_voltageGet handler
     F64 m_voltage = 8.5;
+
+    //! Read status returned with m_voltage
+    Fw::Success m_voltageValid = Fw::Success::SUCCESS;
 };
 
 }  // namespace Components
