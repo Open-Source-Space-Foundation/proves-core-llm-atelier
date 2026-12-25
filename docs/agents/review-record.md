@@ -92,11 +92,12 @@ session's previous record.
 ## Record why a bench run failed
 
 The tool reads bench results from GitHub. A bench run counts only when an
-`integration-uart` or `integration-radio` job ran to a pass or a fail; a run
-whose jobs were skipped shows green on GitHub but tested nothing. Runs on
-`scratch/*` branches are bisect probes and do not count. A PR is on the board
-in a run of its own branch (the `test-bench` label), or in a batch run whose
-head holds its merge commit and not a revert of it.
+`integration-uart` or `integration-radio` job ran to a pass or a fail
+(including a timeout); a run whose board jobs were all skipped or cancelled
+before finishing tested nothing. Runs on `scratch/*` branches are bisect probes
+and do not count. A PR is on the board in a run of its own branch (the
+`test-bench` label), or in a batch run whose head holds its merge commit and
+not a revert of it.
 
 GitHub cannot say why a run failed. Whoever triages the failure posts one
 comment per cause:
@@ -110,19 +111,22 @@ comment per cause:
   not add), `bench-fault` (the bench, runner or network), or `unproven` (no
   cause shown yet).
 - Post a `pr` record on the PR at fault. Post other causes on the PR that ran
-  the bench (the batch PR for a batch run). A later record for the same run on
-  the same PR replaces the earlier one, so change `unproven` once the logs
-  prove a cause.
+  the bench (the batch PR for a batch run). Any concrete cause (`pr`,
+  `older-bug`, `bench-fault`) for a run supersedes `unproven` on any PR, so post
+  the proven cause once the logs show it (edit the earlier comment to retract a
+  mistaken concrete cause).
 
-A failed run with no record counts as `untriaged`. A run with two causes counts
-once under each. Each merged, reviewed PR gets one bench outcome:
+A failed run with no record counts as `untriaged`. A run with multiple concrete
+causes counts once under each, whether posted on different PRs or in the same
+or separate comments on one PR. Each merged, reviewed PR gets one bench
+outcome:
 
 | Outcome | Meaning |
 | --- | --- |
 | `reverted` | A commit reverted its merge |
 | `bench-caught` | A `pr` record names it: the bench caught its fault |
 | `passed` | It was on the board in a passing run |
-| `pending` | No board run has included it yet |
+| `pending` | Not reverted, not blamed (`pr`), and not yet in a passing board run |
 
 ## The `ledger` check
 

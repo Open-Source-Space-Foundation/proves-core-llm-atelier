@@ -29,8 +29,10 @@ import statistics
 import subprocess
 import sys
 import time
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
+from urllib.parse import urlencode
 
 DEFAULT_REPO = "open-source-space-foundation/proves-core-llm-atelier"
 
@@ -55,7 +57,8 @@ BENCH_CAUSES = ("pr", "older-bug", "bench-fault", "unproven")
 BENCH_WORKFLOW = "bench.yaml"
 # The jobs that flash and test a board. The build job does not touch one.
 BOARD_JOBS = ("integration-uart", "integration-radio")
-REVERTS = re.compile(r"This reverts commit ([0-9a-f]{7,40})")
+REVERTS = re.compile(r"This reverts commit ([0-9a-f]{7,40})", re.IGNORECASE)
+_HTTP_STATUS = re.compile(r"\(HTTP (\d{3})\)")
 CLOSES_ISSUE = re.compile(
     r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b", re.IGNORECASE
 )
@@ -117,18 +120,19 @@ class PullMetrics:
     session_at: dict[str, str] = field(default_factory=dict)
     base: str = ""
     merge_commit: str = ""
-    reverted_by: str = ""  # sha of the commit that reverted the merge
-    # Bench run id -> cause, from agent-bench records posted on this PR.
-    bench_records: dict[int, str] = field(default_factory=dict)
+    reverted_by: list[str] = field(
+        default_factory=list
+    )  # shas of commits that reverted the merge
+    # Bench run id -> sorted causes, from agent-bench records posted on this PR.
+    bench_records: dict[int, list[str]] = field(default_factory=dict)
     bench_passed: list[int] = field(default_factory=list)
-    bench_failed: list[int] = field(default_factory=list)
 
     @property
     def bench_outcome(self) -> str:
         """reverted, bench-caught (a bench failure was its fault), passed, or pending."""
         if self.reverted_by:
             return "reverted"
-        if "pr" in self.bench_records.values():
+        if any("pr" in cs for cs in self.bench_records.values()):
             return "bench-caught"
         return "passed" if self.bench_passed else "pending"
 
@@ -211,36 +215,52 @@ def build_rounds(records: list[dict]) -> list[Round]:
     return rounds
 
 
+def _parse_cost_json(payload: str) -> tuple[str, str, float]:
+    raw = json.loads(payload)
+    if not isinstance(raw, dict):
+        raise ValueError(f"agent-cost record must be a JSON object: {raw}")
+    if raw.get("role") not in COST_ROLES:
+        raise ValueError(f"role must be one of {COST_ROLES}: {raw}")
+    usd = raw.get("usd")
+    if isinstance(usd, bool) or not isinstance(usd, (int, float)):
+        raise ValueError(f"usd must be a number: {raw}")
+    return str(raw["session"]), raw["role"], float(usd)
+
+
 def parse_cost(body: str) -> tuple[str, str, float] | None:
     """Return (session, role, usd) from an agent-cost record, or None when there is none."""
     marker = COST_MARKER.search(body or "")
-    if not marker:
-        return None
-    raw = json.loads(marker.group(1))
-    if raw.get("role") not in COST_ROLES:
-        raise ValueError(f"role must be one of {COST_ROLES}: {raw}")
-    if not isinstance(raw.get("usd"), (int, float)):
-        raise ValueError(f"usd must be a number: {raw}")
-    return str(raw["session"]), raw["role"], float(raw["usd"])
+    return _parse_cost_json(marker.group(1)) if marker else None
+
+
+def _iter_markers(
+    records: list[dict],
+    pattern: re.Pattern[str],
+    parser: Callable[[str], object],
+    label: str,
+    pr_number: int,
+):
+    """Yield (record, parsed) for every valid marker across records in time order."""
+    for record in sorted(records, key=lambda r: r["at"]):
+        for match in pattern.finditer(record["body"] or ""):
+            try:
+                yield record, parser(match.group(1))
+            except (ValueError, KeyError, TypeError, json.JSONDecodeError) as err:
+                # Cost and bench records are posted after the fact and gate nothing.
+                print(
+                    f"::warning::PR #{pr_number}: skipped {label} record: {err}",
+                    file=sys.stderr,
+                )
 
 
 def apply_costs(pull: PullMetrics, records: list[dict]) -> None:
     """Keep the latest cost record of each session on the PR."""
-    for record in sorted(records, key=lambda r: r["at"]):
-        try:
-            cost = parse_cost(record["body"])
-        except (ValueError, KeyError, json.JSONDecodeError) as err:
-            # Cost is posted after the fact and gates nothing: skip a bad record.
-            print(
-                f"::warning::PR #{pull.number}: skipped agent-cost record: {err}",
-                file=sys.stderr,
-            )
-            continue
-        if cost:
-            session, role, usd = cost
-            pull.session_usd[session] = usd
-            pull.session_role[session] = role
-            pull.session_at[session] = record["at"]
+    for record, (session, role, usd) in _iter_markers(
+        records, COST_MARKER, _parse_cost_json, "agent-cost", pull.number
+    ):
+        pull.session_usd[session] = usd
+        pull.session_role[session] = role
+        pull.session_at[session] = record["at"]
 
 
 def split_shared_sessions(pulls: list[PullMetrics]) -> None:
@@ -262,92 +282,182 @@ def split_shared_sessions(pulls: list[PullMetrics]) -> None:
             previous = max(previous, cumulative)
 
 
+def _parse_bench_json(payload: str) -> tuple[int, str]:
+    raw = json.loads(payload)
+    if not isinstance(raw, dict):
+        raise ValueError(f"agent-bench record must be a JSON object: {raw}")
+    if raw.get("cause") not in BENCH_CAUSES:
+        raise ValueError(f"cause must be one of {BENCH_CAUSES}: {raw}")
+    run = raw.get("run")
+    if isinstance(run, bool) or not isinstance(run, int) or run <= 0:
+        raise ValueError(f"run must be a positive integer: {raw}")
+    return run, raw["cause"]
+
+
 def parse_bench(body: str) -> tuple[int, str] | None:
     """Return (run id, cause) from an agent-bench record, or None when there is none."""
     marker = BENCH_MARKER.search(body or "")
-    if not marker:
-        return None
-    raw = json.loads(marker.group(1))
-    if raw.get("cause") not in BENCH_CAUSES:
-        raise ValueError(f"cause must be one of {BENCH_CAUSES}: {raw}")
-    return int(raw["run"]), raw["cause"]
+    return _parse_bench_json(marker.group(1)) if marker else None
 
 
 def apply_bench_records(pull: PullMetrics, records: list[dict]) -> None:
-    """Keep the latest cause per bench run recorded on the PR."""
-    for record in sorted(records, key=lambda r: r["at"]):
-        try:
-            parsed = parse_bench(record["body"])
-        except (ValueError, KeyError, json.JSONDecodeError) as err:
-            print(
-                f"::warning::PR #{pull.number}: skipped agent-bench record: {err}",
-                file=sys.stderr,
-            )
-            continue
-        if parsed:
-            pull.bench_records[parsed[0]] = parsed[1]
+    """Record failure causes per bench run on the PR; concrete causes supersede unproven."""
+    for _, (run_id, cause) in _iter_markers(
+        records, BENCH_MARKER, _parse_bench_json, "agent-bench", pull.number
+    ):
+        causes = set(pull.bench_records.get(run_id, ()))
+        causes.add(cause)
+        if len(causes) > 1:
+            causes.discard("unproven")
+        pull.bench_records[run_id] = sorted(causes)
 
 
 def board_result(jobs: list[dict]) -> bool | None:
-    """True if every board job that ran passed, False if one failed, None if none ran.
+    """True if every non-skipped board job passed, False if any failed/timed out/aborted, None if none ran.
 
-    A job that was skipped or cancelled never reached a board, and GitHub shows a
-    run whose jobs all skipped as green, so it must not count as a pass.
+    A job that was skipped never reached a board, and GitHub shows a run whose
+    jobs all skipped as green, so it must not count as a pass. A run where all
+    board jobs were cancelled before finishing also returns None, while any
+    timed_out job or any non-success conclusion alongside a finished board job
+    counts as False.
     """
-    ran = [
-        j["conclusion"]
+    board = [
+        j.get("conclusion")
         for j in jobs
-        if j["name"] in BOARD_JOBS and j["conclusion"] in ("success", "failure")
+        if j.get("name") in BOARD_JOBS and j.get("conclusion") != "skipped"
     ]
-    return None if not ran else all(c == "success" for c in ran)
+    if not any(c in ("success", "failure", "timed_out") for c in board):
+        return None
+    return all(c == "success" for c in board)
 
 
 def run_kind(run: dict) -> str | None:
     """Classify a bench run by what it tested, or None for a probe on a scratch branch."""
-    branch = run["head_branch"] or ""
+    branch = run.get("head_branch") or ""
+    if branch.startswith("scratch/"):
+        return None
     if branch.startswith("batch/"):
         return "batch"
-    if run["event"] == "push" and branch == "main":
+    if branch == "main" and run.get("event") in ("push", "workflow_dispatch"):
         return "main"
-    if run["event"] == "pull_request":
+    if run.get("event") == "pull_request":
         return "label"
     return None
 
 
-def find_reverts(commits: list[dict], merge_commits: dict[str, int]) -> dict[int, str]:
-    """Map each PR whose merge commit was reverted to the reverting commit's sha."""
-    reverted = {}
+def find_reverts(
+    commits: list[dict], merge_commits: dict[str, int]
+) -> dict[int, tuple[str, ...]]:
+    """Map each PR whose merge commit was reverted to all reverting commit shas."""
+    normalized = [(sha.lower(), number) for sha, number in merge_commits.items() if sha]
+    reverted: dict[int, list[str]] = {}
     for c in commits:
-        # git writes the full sha; a hand-edited message may shorten it.
+        # git writes the full sha; a hand-edited message may shorten or upcase it.
         for short in REVERTS.findall(c["commit"]["message"]):
-            for sha, number in merge_commits.items():
-                if sha.startswith(short):
-                    reverted[number] = c["sha"]
-    return reverted
+            short_lower = short.lower()
+            for sha, number in normalized:
+                if sha.startswith(short_lower):
+                    shas = reverted.setdefault(number, [])
+                    if c["sha"] not in shas:
+                        shas.append(c["sha"])
+    return {number: tuple(shas) for number, shas in reverted.items()}
 
 
-def attach_bench(pulls: list[PullMetrics], runs: list[BenchRun]) -> list[BenchRun]:
-    """Give each PR its board runs, and each run the causes recorded for it on any PR."""
-    by_number = {p.number: p for p in pulls}
+def attribute_batch_prs(
+    branch: str,
+    head: str,
+    created_at: str,
+    pulls: list[PullMetrics],
+    reverts: dict[int, tuple[str, ...]],
+    is_ancestor: Callable[[str, str], bool],
+) -> tuple[int, ...]:
+    """Return merged PRs targeting this batch branch that were on the board at head."""
+    if not head:
+        return ()
+    prs = []
+    for p in pulls:
+        if p.base != branch or not p.merged_at or not p.merge_commit:
+            continue
+        if p.merge_commit != head and p.merged_at > created_at:
+            continue
+        if not is_ancestor(p.merge_commit, head):
+            continue
+        if any(is_ancestor(r, head) for r in reverts.get(p.number, ())):
+            continue
+        prs.append(p.number)
+    return tuple(prs)
+
+
+def build_bench_runs(
+    workflow_runs: list[dict],
+    pulls: list[PullMetrics],
+    reverts: dict[int, tuple[str, ...]],
+    jobs_for_run: Callable[[int], list[dict]],
+    is_ancestor: Callable[[str, str], bool],
+    pulls_for_run: Callable[[dict], tuple[int, ...]],
+) -> list[BenchRun]:
+    """Filter and deduplicate workflow runs into board BenchRuns with attributed PRs."""
+    runs: dict[int, BenchRun] = {}
+    for run in workflow_runs:
+        kind = run_kind(run)
+        # A run that starts while paging shifts the pages, so one can repeat.
+        if (
+            run["id"] in runs
+            or kind is None
+            or run.get("conclusion") not in ("success", "failure", "timed_out")
+        ):
+            continue
+        passed = board_result(jobs_for_run(run["id"]))
+        if passed is None:
+            continue
+        if passed and run.get("conclusion") != "success":
+            passed = False
+        head = run.get("head_sha") or ""
+        branch = run.get("head_branch") or ""
+        if kind == "batch":
+            prs = attribute_batch_prs(
+                branch, head, run["created_at"], pulls, reverts, is_ancestor
+            )
+        else:
+            prs = pulls_for_run(run)
+        runs[run["id"]] = BenchRun(
+            run["id"], run["created_at"], kind, branch, passed, prs
+        )
+    return sorted(runs.values(), key=lambda r: r.at)
+
+
+def attach_bench(
+    pulls: list[PullMetrics],
+    runs: list[BenchRun],
+    reverts: dict[int, tuple[str, ...]] | None = None,
+) -> list[BenchRun]:
+    """Attach bench results to PRs idempotently and failure causes to failed runs."""
     causes: dict[int, set[str]] = {}
     for p in pulls:
-        for run_id, cause in p.bench_records.items():
-            causes.setdefault(run_id, set()).add(cause)
+        for run_id, pr_causes in p.bench_records.items():
+            causes.setdefault(run_id, set()).update(pr_causes)
+
+    passed_by_pr: dict[int, list[int]] = {}
+    for run in runs:
+        if run.passed:
+            for n in run.prs:
+                passed_by_pr.setdefault(n, []).append(run.id)
+
+    for p in pulls:
+        if reverts is not None:
+            p.reverted_by = list(reverts.get(p.number, ()))
+        p.bench_passed = list(dict.fromkeys(passed_by_pr.get(p.number, ())))
+
     attached = []
     for run in runs:
-        for n in run.prs:
-            if n in by_number:
-                slot = (
-                    by_number[n].bench_passed
-                    if run.passed
-                    else by_number[n].bench_failed
-                )
-                slot.append(run.id)
-        attached.append(
-            BenchRun(
-                **(asdict(run) | {"causes": tuple(sorted(causes.get(run.id, ())))})
-            )
-        )
+        if run.passed:
+            run_causes: tuple[str, ...] = ()
+        else:
+            raw_causes = set(causes.get(run.id, ()))
+            if len(raw_causes) > 1:
+                raw_causes.discard("unproven")
+            run_causes = tuple(sorted(raw_causes))
+        attached.append(replace(run, causes=run_causes))
     return attached
 
 
@@ -437,6 +547,10 @@ def _cost_by_role(pulls: list[PullMetrics]) -> dict[str, float]:
     return totals
 
 
+def _fmt_counts(counts: dict[str, int]) -> str:
+    return ", ".join(f"{k} {v}" for k, v in sorted(counts.items()))
+
+
 def render_markdown(summary: dict, pulls: list[PullMetrics]) -> str:
     """Render the summary as a Markdown report for a job summary or a PR comment."""
     pct = summary["merged_after_at_most_n_rounds_pct"]
@@ -457,8 +571,8 @@ def render_markdown(summary: dict, pulls: list[PullMetrics]) -> str:
         "|---|---|---|---|---|---|",
     ]
     for n, slot in summary["findings_by_round"].items():
-        cats = ", ".join(f"{k} {v}" for k, v in sorted(slot["category"].items()))
-        outs = ", ".join(f"{k} {v}" for k, v in sorted(slot["outcome"].items()))
+        cats = _fmt_counts(slot["category"])
+        outs = _fmt_counts(slot["outcome"])
         lines.append(
             f"| {n} | {slot['reviews']} | {slot['severity'].get('blocking', 0)} "
             f"| {slot['severity'].get('non-blocking', 0)} | {cats or '-'} | {outs or '-'} |"
@@ -469,55 +583,100 @@ def render_markdown(summary: dict, pulls: list[PullMetrics]) -> str:
             f"{k} {v['passed']} passed / {v['failed']} failed"
             for k, v in sorted(bench["board_runs_by_kind"].items())
         )
-        causes = ", ".join(
-            f"{k} {v}" for k, v in sorted(bench["failed_runs_by_cause"].items())
-        )
-        outcomes = ", ".join(
-            f"{k} {v}"
-            for k, v in sorted(bench["merged_reviewed_prs_by_bench_outcome"].items())
-        )
+        causes = _fmt_counts(bench["failed_runs_by_cause"])
+        outcomes = _fmt_counts(bench["merged_reviewed_prs_by_bench_outcome"])
         lines += [
             "",
             f"Bench runs that reached a board: {bench['board_runs']} ({kinds or 'none'}).",
             f"Failed runs by cause: {causes or 'none'}.",
             f"Merged PRs by bench outcome: {outcomes or 'none'}.",
         ]
-    lines += [
-        "",
-        "| PR | Ticket | Rounds | First clean round | Ticket to merge (h) | Bench | Cost (USD) |",
-        "|---|---|---|---|---|---|---|",
-    ]
+    if bench:
+        lines += [
+            "",
+            "| PR | Ticket | Rounds | First clean round | Ticket to merge (h) | Bench | Cost (USD) |",
+            "|---|---|---|---|---|---|---|",
+        ]
+    else:
+        lines += [
+            "",
+            "| PR | Ticket | Rounds | First clean round | Ticket to merge (h) | Cost (USD) |",
+            "|---|---|---|---|---|---|",
+        ]
     for p in pulls:
         if p.rounds:
             ticket = p.ticket or f"(PR open, {p.ticket_source})"
-            lines.append(
-                f"| #{p.number} | {ticket} | {len(p.rounds)} | {p.rounds_to_pass or '-'} "
-                f"| {p.ticket_to_merge_h if p.ticket_to_merge_h is not None else '-'} "
-                f"| {p.bench_outcome} "
-                f"| {p.cost_usd if p.cost_usd is not None else '-'} |"
-            )
+            ttm = p.ticket_to_merge_h if p.ticket_to_merge_h is not None else "-"
+            cost = p.cost_usd if p.cost_usd is not None else "-"
+            if bench:
+                outcome = p.bench_outcome if p.merged_at else "-"
+                lines.append(
+                    f"| #{p.number} | {ticket} | {len(p.rounds)} | {p.rounds_to_pass or '-'} "
+                    f"| {ttm} | {outcome} | {cost} |"
+                )
+            else:
+                lines.append(
+                    f"| #{p.number} | {ticket} | {len(p.rounds)} | {p.rounds_to_pass or '-'} "
+                    f"| {ttm} | {cost} |"
+                )
     return "\n".join(lines) + "\n"
 
 
+class GitHubAPIError(RuntimeError):
+    """Error from gh api with the parsed HTTP status code when available."""
+
+    def __init__(self, path: str, status: int | None, detail: str):
+        super().__init__(f"gh api {path} failed ({status or 'unknown'}): {detail}")
+        self.path = path
+        self.status = status
+        self.detail = detail
+
+
+def _parse_gh_status(stdout: str, stderr: str) -> int | None:
+    match = _HTTP_STATUS.search(stderr or "")
+    if match:
+        return int(match.group(1))
+    try:
+        payload = json.loads(stdout or "")
+    except json.JSONDecodeError:
+        return None
+    if isinstance(payload, dict) and payload.get("status") is not None:
+        try:
+            return int(payload["status"])
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
 def _gh_api(path: str) -> list | dict:
-    """Run one gh api GET, retrying transient failures."""
+    """Run one gh api GET, retrying transient failures but failing fast on 404/422."""
     for attempt in range(3):
         try:
-            return json.loads(subprocess.check_output(["gh", "api", path]))
-        except subprocess.CalledProcessError:
-            if attempt == 2:
-                raise
+            result = subprocess.run(
+                ["gh", "api", path],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return json.loads(result.stdout)
+        except subprocess.CalledProcessError as err:
+            status = _parse_gh_status(err.stdout or "", err.stderr or "")
+            detail = (err.stderr or err.stdout or str(err)).strip()
+            if status in (404, 422) or attempt == 2:
+                raise GitHubAPIError(path, status, detail) from err
             time.sleep(10 * (attempt + 1))
     raise AssertionError("unreachable")
 
 
-def gh_get(path: str) -> list | dict:
+def gh_get(path: str, key: str | None = None) -> list | dict:
     """GET a REST path with the gh CLI, paging list results by hand."""
     if "per_page" not in path:
-        return _gh_api(path)
+        payload = _gh_api(path)
+        return payload[key] if key else payload
     items, page = [], 1
     while True:
-        batch = _gh_api(f"{path}&page={page}")
+        payload = _gh_api(f"{path}&page={page}")
+        batch = payload[key] if key else payload
         items += batch
         if len(batch) < 100:
             return items
@@ -529,11 +688,15 @@ def collect_pull(repo: str, pr: dict) -> PullMetrics:
     n = pr["number"]
     reviews = gh_get(f"repos/{repo}/pulls/{n}/reviews?per_page=100")
     comments = gh_get(f"repos/{repo}/issues/{n}/comments?per_page=100")
-    records = [
-        {"at": r["submitted_at"], "commit": r["commit_id"][:7], "body": r["body"]}
-        for r in reviews
-        if r.get("submitted_at")
-    ] + [{"at": c["created_at"], "commit": "", "body": c["body"]} for c in comments]
+    records = sorted(
+        [
+            {"at": r["submitted_at"], "commit": r["commit_id"][:7], "body": r["body"]}
+            for r in reviews
+            if r.get("submitted_at")
+        ]
+        + [{"at": c["created_at"], "commit": "", "body": c["body"]} for c in comments],
+        key=lambda r: r["at"],
+    )
     ticket, issue, opened = find_ticket(pr["body"])
     source = "marker" if opened else "pr"
     if issue is not None:
@@ -556,80 +719,138 @@ def collect_pull(repo: str, pr: dict) -> PullMetrics:
     return pull
 
 
-def collect_bench(repo: str, pulls: list[PullMetrics]) -> list[BenchRun]:
-    """Find reverts of fix PRs and the bench runs that put each PR on a board."""
-    fixes = [p for p in pulls if p.base.startswith("batch/") and p.merged_at]
-    if fixes:
-        live = {b["name"] for b in gh_get(f"repos/{repo}/branches?per_page=100")}
-        since = min(p.merged_at for p in fixes)
-        commits = []
-        for branch in sorted(({p.base for p in fixes} | {"main"}) & live):
-            commits += gh_get(
-                f"repos/{repo}/commits?sha={branch}&since={since}&per_page=100"
+def _commit_pulls(repo: str, run: dict) -> tuple[int, ...]:
+    """Return PR numbers associated with a non-batch bench run's head commit."""
+    head = run.get("head_sha") or ""
+    fallback = tuple(p["number"] for p in run.get("pull_requests") or ())
+    if not head:
+        return fallback
+    try:
+        found = tuple(q["number"] for q in gh_get(f"repos/{repo}/commits/{head}/pulls"))
+    except GitHubAPIError as err:
+        if err.status in (404, 422):
+            print(
+                f"::warning::bench run {run['id']}: commit {head[:7]} unavailable ({err.status}); using run pull_requests",
+                file=sys.stderr,
             )
-        merge_commits = {p.merge_commit: p.number for p in fixes}
-        for number, sha in find_reverts(commits, merge_commits).items():
-            next(p for p in fixes if p.number == number).reverted_by = sha
+            return fallback
+        raise
+    return found or fallback
+
+
+def collect_bench(
+    repo: str,
+    pulls: list[PullMetrics],
+    branch_heads: dict[str, list[str]] | None = None,
+) -> tuple[list[BenchRun], dict[int, tuple[str, ...]]]:
+    """Fetch bench runs and revert commits without mutating pulls."""
+    workflow_runs = gh_get(
+        f"repos/{repo}/actions/workflows/{BENCH_WORKFLOW}/runs?per_page=100",
+        key="workflow_runs",
+    )
+
+    merged = [p for p in pulls if p.merged_at and p.merge_commit]
+    reverts: dict[int, tuple[str, ...]] = {}
+    if merged:
+        live = {b["name"] for b in gh_get(f"repos/{repo}/branches?per_page=100")}
+        batch_branches = sorted({p.base for p in merged if p.base.startswith("batch/")})
+        refs_since: list[tuple[str, str]] = []
+        if "main" in live:
+            refs_since.append(("main", min(p.merged_at for p in merged)))
+        run_heads_by_branch: dict[str, list[str]] = {}
+        for run in workflow_runs:
+            b = run.get("head_branch") or ""
+            sha = run.get("head_sha") or ""
+            if b.startswith("batch/") and sha:
+                run_heads_by_branch.setdefault(b, []).append(sha)
+        for branch in batch_branches:
+            since = min(p.merged_at for p in merged if p.base == branch)
+            if branch in live:
+                refs_since.append((branch, since))
+            else:
+                # Batch branch was deleted (e.g. after squash-merge): scan known head shas.
+                fallback_shas = list(
+                    dict.fromkeys(
+                        (branch_heads or {}).get(branch, [])
+                        + run_heads_by_branch.get(branch, [])[:1]
+                    )
+                )
+                for sha in fallback_shas:
+                    refs_since.append((sha, since))
+
+        seen_commits: set[str] = set()
+        commits: list[dict] = []
+        for ref, since in refs_since:
+            query = urlencode({"sha": ref, "since": since, "per_page": 100})
+            try:
+                batch_commits = gh_get(f"repos/{repo}/commits?{query}")
+            except GitHubAPIError as err:
+                if err.status in (404, 422):
+                    print(
+                        f"::warning::commits for {ref} unavailable ({err.status}); skipping revert scan",
+                        file=sys.stderr,
+                    )
+                    continue
+                raise
+            for c in batch_commits:
+                if c["sha"] not in seen_commits:
+                    seen_commits.add(c["sha"])
+                    commits.append(c)
+
+        merge_commits = {p.merge_commit: p.number for p in merged}
+        reverts = find_reverts(commits, merge_commits)
 
     contains: dict[tuple[str, str], bool] = {}
 
     def is_ancestor(sha: str, head: str) -> bool:
+        if not sha or not head:
+            return False
+        if sha == head:
+            return True
         if (sha, head) not in contains:
-            status = gh_get(f"repos/{repo}/compare/{sha}...{head}")["status"]
-            contains[(sha, head)] = status in ("ahead", "identical")
+            try:
+                status = gh_get(f"repos/{repo}/compare/{sha}...{head}")["status"]
+                contains[(sha, head)] = status in ("ahead", "identical")
+            except GitHubAPIError as err:
+                if err.status in (404, 422):
+                    print(
+                        f"::warning::compare {sha[:7]}...{head[:7]} unavailable ({err.status}); treating as non-ancestor",
+                        file=sys.stderr,
+                    )
+                    contains[(sha, head)] = False
+                else:
+                    raise
         return contains[(sha, head)]
 
-    runs: dict[int, BenchRun] = {}
-    page = 1
-    while True:
-        listing = _gh_api(
-            f"repos/{repo}/actions/workflows/{BENCH_WORKFLOW}/runs?per_page=100&page={page}"
-        )["workflow_runs"]
-        for run in listing:
-            kind = run_kind(run)
-            # A run that starts while paging shifts the pages, so one can repeat.
-            if (
-                run["id"] in runs
-                or kind is None
-                or run["conclusion"] not in ("success", "failure")
-            ):
-                continue
-            jobs = _gh_api(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")
-            passed = board_result(jobs["jobs"])
-            if passed is None:
-                continue
-            head = run["head_sha"]
-            if kind == "batch":
-                prs = tuple(
-                    p.number
-                    for p in fixes
-                    if p.merged_at < run["created_at"]
-                    and is_ancestor(p.merge_commit, head)
-                    and not (p.reverted_by and is_ancestor(p.reverted_by, head))
-                )
-            else:
-                prs = tuple(
-                    q["number"] for q in gh_get(f"repos/{repo}/commits/{head}/pulls")
-                )
-            runs[run["id"]] = BenchRun(
-                run["id"], run["created_at"], kind, run["head_branch"], passed, prs
-            )
-        if len(listing) < 100:
-            return sorted(runs.values(), key=lambda r: r.at)
-        page += 1
+    runs = build_bench_runs(
+        workflow_runs,
+        pulls,
+        reverts,
+        jobs_for_run=lambda run_id: gh_get(
+            f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100", key="jobs"
+        ),
+        is_ancestor=is_ancestor,
+        pulls_for_run=lambda run: _commit_pulls(repo, run),
+    )
+    return runs, reverts
 
 
 def report(args: argparse.Namespace) -> int:
     """Collect every PR, summarize, and write the reports."""
+    raw_pulls = gh_get(f"repos/{args.repo}/pulls?state=all&per_page=100")
     pulls = sorted(
-        (
-            collect_pull(args.repo, pr)
-            for pr in gh_get(f"repos/{args.repo}/pulls?state=all&per_page=100")
-        ),
+        (collect_pull(args.repo, pr) for pr in raw_pulls),
         key=lambda p: p.number,
     )
+    branch_heads: dict[str, list[str]] = {}
+    for pr in raw_pulls:
+        ref = pr["head"]["ref"]
+        sha = pr["head"].get("sha") or ""
+        if ref.startswith("batch/") and sha:
+            branch_heads.setdefault(ref, []).append(sha)
     split_shared_sessions(pulls)
-    runs = attach_bench(pulls, collect_bench(args.repo, pulls))
+    raw_runs, reverts = collect_bench(args.repo, pulls, branch_heads=branch_heads)
+    runs = attach_bench(pulls, raw_runs, reverts=reverts)
     summary = summarize(pulls) | {"bench": summarize_bench(pulls, runs)}
     if args.json:
         rows = [
@@ -673,7 +894,7 @@ def check(args: argparse.Namespace) -> int:
         return 0
     try:
         pull = collect_pull(args.repo, pr)
-    except (ValueError, KeyError, json.JSONDecodeError) as err:
+    except (ValueError, KeyError, TypeError, json.JSONDecodeError) as err:
         print(f"::error::malformed agent-review record: {err}")
         return 1
     if not pull.rounds or pull.rounds[-1].blocking:
