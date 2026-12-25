@@ -159,7 +159,7 @@ Ensure that you set our computer to not sleep or hibernate, as this will stop th
 
 ### Selecting the bench power supply
 
-The integration jobs switch the satellite's power through `tools/ci/psu <on|off|cycle>`. The script reads its settings from the runner's `~/actions-runner/.env`, which the jobs load before the first power cycle. A runner with no supply variables uses the Korad supply on `/dev/ttyPWR`, so existing runners need no changes.
+The integration jobs switch the satellite's power through `tools/ci/psu <on|off|cycle>`. `tools/ci/psu status` reads the supply back without changing it (the measured voltage and current); `tools/ci/board-forensics.sh` samples it after a failed bench job. Add the runner user to the `systemd-journal` group so that script can save the kernel log. The script reads its settings from the runner's `~/actions-runner/.env`, which the jobs load before the first power cycle. A runner with no supply variables uses the Korad supply on `/dev/ttyPWR`, so existing runners need no changes.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
