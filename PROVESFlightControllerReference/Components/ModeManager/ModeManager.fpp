@@ -1,5 +1,11 @@
 module Components {
 
+    @ Default safe mode voltage and timing parameter values (shared with C++ via FppConstantsAc.hpp)
+    constant DEFAULT_SAFE_MODE_ENTRY_VOLTAGE = 6.7
+    constant DEFAULT_SAFE_MODE_RECOVERY_VOLTAGE = 8.0
+    constant DEFAULT_SAFE_MODE_DEBOUNCE_SECONDS = 10
+    constant DEFAULT_COMM_LOSS_TIME_SECONDS = 3 * 60 * 60 * 24
+
     @ System mode enumeration
     enum SystemMode {
         SAFE_MODE = 1 @< Safe mode with non-critical components powered off
@@ -224,19 +230,19 @@ module Components {
         # ----------------------------------------------------------------------
 
         @ Voltage threshold for safe mode entry (V)
-        param SafeModeEntryVoltage: F32 default 6.7
+        param SafeModeEntryVoltage: F32 default DEFAULT_SAFE_MODE_ENTRY_VOLTAGE
 
         @ Voltage threshold for safe mode recovery (V); must be above SafeModeEntryVoltage
-        param SafeModeRecoveryVoltage: F32 default 8.0
+        param SafeModeRecoveryVoltage: F32 default DEFAULT_SAFE_MODE_RECOVERY_VOLTAGE
 
         @ Debounce time for voltage transitions (seconds); must be at least 1
-        param SafeModeDebounceSeconds: U32 default 10
+        param SafeModeDebounceSeconds: U32 default DEFAULT_SAFE_MODE_DEBOUNCE_SECONDS
 
         param SAFEMODE_SEQUENCE_FILE: string default "/seq/enter_safe.bin"
 
         @ Time (in seconds) without an authenticated packet before triggering command loss safe mode
         @ Default: 3 days = 3*60*60*24. Must be at least 1 second
-        param COMM_LOSS_TIME: Fw.TimeIntervalValue default {seconds = 3*60*60*24, useconds = 0}
+        param COMM_LOSS_TIME: Fw.TimeIntervalValue default {seconds = DEFAULT_COMM_LOSS_TIME_SECONDS, useconds = 0}
 
         ###############################################################################
         # Standard AC Ports: Required for Channels, Events, Commands, and Parameters  #

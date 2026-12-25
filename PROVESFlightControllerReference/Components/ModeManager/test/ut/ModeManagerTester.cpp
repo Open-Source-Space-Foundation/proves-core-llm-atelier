@@ -6,6 +6,8 @@
 
 #include "ModeManagerTester.hpp"
 
+#include <limits>
+
 #include "Fw/Time/TimeIntervalValueSerializableAc.hpp"
 #include "Os/File.hpp"
 #include "Os/FileSystem.hpp"
@@ -569,10 +571,11 @@ void ModeManagerTester ::testFailedVoltageReadDoesNotAutoRecover() {
 
 void ModeManagerTester ::testDefaultModeParametersMatchFpp() {
     const ModeManager::ModeParameters params = this->component.getModeParameters();
-    ASSERT_EQ(params.entryVoltage, ModeManager::DEFAULT_MODE_PARAMETERS.entryVoltage);
-    ASSERT_EQ(params.recoveryVoltage, ModeManager::DEFAULT_MODE_PARAMETERS.recoveryVoltage);
-    ASSERT_EQ(params.debounceSeconds, ModeManager::DEFAULT_MODE_PARAMETERS.debounceSeconds);
-    ASSERT_EQ(params.commLossSeconds, ModeManager::DEFAULT_MODE_PARAMETERS.commLossSeconds);
+    const ModeManager::ModeParameters defaults = ModeManager::defaultModeParameters();
+    ASSERT_EQ(params.entryVoltage, defaults.entryVoltage);
+    ASSERT_EQ(params.recoveryVoltage, defaults.recoveryVoltage);
+    ASSERT_EQ(params.debounceSeconds, defaults.debounceSeconds);
+    ASSERT_EQ(params.commLossSeconds, defaults.commLossSeconds);
     ASSERT_EVENTS_ModeParametersInvalid_SIZE(0);
 }
 
@@ -586,7 +589,7 @@ void ModeManagerTester ::testEntryAtOrAboveRecoveryFallsBackToDefaults() {
     // The defaults (6.7 V entry, 10 s debounce) hold instead, and the bad set is reported once
     ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
     ASSERT_EVENTS_ModeParametersInvalid_SIZE(1);
-    ASSERT_EVENTS_ModeParametersInvalid(0, 8.5f, 8.0f, 1, ModeManager::DEFAULT_MODE_PARAMETERS.commLossSeconds);
+    ASSERT_EVENTS_ModeParametersInvalid(0, 8.5f, 8.0f, 1, ModeManager::defaultModeParameters().commLossSeconds);
 
     // Only the voltage group falls back: a valid shortened COMM_LOSS_TIME still applies
     this->paramSet_COMM_LOSS_TIME(Fw::TimeIntervalValue(20, 0), Fw::ParamValid::VALID);
@@ -630,6 +633,55 @@ void ModeManagerTester ::testZeroDebounceAndCommLossFallBackToDefaults() {
     this->tick(5);
     ASSERT_from_stopWatchdog_SIZE(0);
     ASSERT_EVENTS_CommandLossDetected_SIZE(0);
+    ASSERT_EVENTS_ModeParametersInvalid_SIZE(1);
+}
+
+void ModeManagerTester ::testNonFiniteVoltageParamsFallBackToDefaults() {
+    const F32 inf = std::numeric_limits<F32>::infinity();
+    const F32 nan = std::numeric_limits<F32>::quiet_NaN();
+    const ModeManager::ModeParameters defaults = ModeManager::defaultModeParameters();
+
+    // -Inf entryVoltage would silently disable low-battery entry if accepted
+    this->paramSet_SafeModeEntryVoltage(-inf, Fw::ParamValid::VALID);
+    this->component.loadParameters();
+    ModeManager::ModeParameters params = this->component.getModeParameters();
+    ASSERT_EQ(params.entryVoltage, defaults.entryVoltage);
+    ASSERT_EQ(params.recoveryVoltage, defaults.recoveryVoltage);
+    ASSERT_EVENTS_ModeParametersInvalid_SIZE(1);
+
+    // Restore valid params to clear throttle, then test +Inf recoveryVoltage
+    this->paramSet_SafeModeEntryVoltage(defaults.entryVoltage, Fw::ParamValid::VALID);
+    this->component.loadParameters();
+    (void)this->component.getModeParameters();
+    this->clearHistory();
+
+    this->paramSet_SafeModeRecoveryVoltage(inf, Fw::ParamValid::VALID);
+    this->component.loadParameters();
+    params = this->component.getModeParameters();
+    ASSERT_EQ(params.recoveryVoltage, defaults.recoveryVoltage);
+    ASSERT_EVENTS_ModeParametersInvalid_SIZE(1);
+
+    // Restore valid params to clear throttle, then test NaN entryVoltage
+    this->paramSet_SafeModeRecoveryVoltage(defaults.recoveryVoltage, Fw::ParamValid::VALID);
+    this->component.loadParameters();
+    (void)this->component.getModeParameters();
+    this->clearHistory();
+
+    this->paramSet_SafeModeEntryVoltage(nan, Fw::ParamValid::VALID);
+    this->component.loadParameters();
+    params = this->component.getModeParameters();
+    ASSERT_EQ(params.entryVoltage, defaults.entryVoltage);
+    ASSERT_EVENTS_ModeParametersInvalid_SIZE(1);
+}
+
+void ModeManagerTester ::testUninitModeParamsFallBackToDefaults() {
+    // Constructed with deferBoot=true so loadParameters() has not run yet (all params are UNINIT)
+    const ModeManager::ModeParameters defaults = ModeManager::defaultModeParameters();
+    const ModeManager::ModeParameters params = this->component.getModeParameters();
+    ASSERT_EQ(params.entryVoltage, defaults.entryVoltage);
+    ASSERT_EQ(params.recoveryVoltage, defaults.recoveryVoltage);
+    ASSERT_EQ(params.debounceSeconds, defaults.debounceSeconds);
+    ASSERT_EQ(params.commLossSeconds, defaults.commLossSeconds);
     ASSERT_EVENTS_ModeParametersInvalid_SIZE(1);
 }
 
