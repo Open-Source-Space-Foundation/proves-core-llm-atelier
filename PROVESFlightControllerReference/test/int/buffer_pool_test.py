@@ -85,14 +85,18 @@ def _wait_for_uplink_idle(uplinker, source: str, timeout_s: float) -> bool:
 
 def _sample_buffer_telemetry(
     fprime_test_api: IntegrationTestAPI,
-    attempts: int = 4,
-    timeout_s: float = 5.0,
+    attempts: int = 2,
+    timeout_s: float = 35.0,
 ) -> dict[str, int]:
     """Request the Health packet and await fresh commsBufferManager channels.
 
-    Uses wall-clock waiting via ``await_telemetry_count`` after a history
-    watermark rather than ``time.sleep()``, which follows the flight clock
-    under ``-no-rt`` and can collapse to tens of milliseconds.
+    ``SEND_PKT`` only marks the packet requested; ``TlmPacketizer`` emits it
+    on the next ``telemetryDelay`` ``Run`` tick (30 s at the default divider
+    of 29), so each attempt waits >30 s on the wall clock via
+    ``await_telemetry_count`` after a history watermark instead of
+    ``time.sleep()``, which follows the flight clock under ``-no-rt`` and can
+    collapse to tens of milliseconds. Under ``-no-rt``, arrival returns
+    immediately.
     """
     channels = [f"{BUFFER_MANAGER}.{name}" for name in BUFFER_CHANNEL_NAMES]
     for _ in range(attempts):
