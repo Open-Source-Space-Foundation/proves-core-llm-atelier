@@ -800,6 +800,9 @@ def _leave_low_battery_from_live_voltage(fprime_test_api: IntegrationTestAPI):
 
 
 @pytest.mark.requires_battery
+@pytest.mark.uart_only(
+    reason="Uses retry-less PRM_SET triggers and tight event timeouts that can flake on half-duplex LoRa"
+)
 def test_safe_12_low_battery_follows_live_voltage(
     fprime_test_api: IntegrationTestAPI, start_gds, restore_mode_parameters
 ):
@@ -842,6 +845,9 @@ def test_safe_13_command_loss_keeps_low_battery_reason(
 
 
 @pytest.mark.requires_battery
+@pytest.mark.uart_only(
+    reason="Uses retry-less PRM_SET triggers and tight event timeouts that can flake on half-duplex LoRa"
+)
 def test_safe_14_invalid_mode_parameters_fall_back_to_defaults(
     fprime_test_api: IntegrationTestAPI, start_gds, restore_mode_parameters
 ):

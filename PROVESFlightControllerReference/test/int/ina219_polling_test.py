@@ -14,7 +14,12 @@ import pytest
 from common import proves_send_and_assert_command
 from fprime_gds.common.testing_fw.api import IntegrationTestAPI
 
-pytestmark = [pytest.mark.requires_face]
+pytestmark = [
+    pytest.mark.requires_face,
+    pytest.mark.uart_only(
+        reason="Polls GetPower at 2 Hz for 60 s; half-duplex LoRa cannot sustain this rate"
+    ),
+]
 
 ina219SysManager = "ReferenceDeployment.ina219SysManager"
 FACE_LOAD_SWITCHES = [
@@ -65,6 +70,16 @@ def test_01_power_polling_keeps_1hz_group_on_time(
         assert not seen, f"1 Hz group stalled during {polls} GetPower polls: {seen}"
     finally:
         for history in stalls:
-            fprime_test_api.remove_event_subhistory(history)
+            try:
+                fprime_test_api.remove_event_subhistory(history)
+            except Exception as err:
+                print(f"ina219_polling_test cleanup failed removing subhistory: {err}")
         for load_switch in FACE_LOAD_SWITCHES:
-            proves_send_and_assert_command(fprime_test_api, f"{load_switch}.TURN_OFF")
+            try:
+                proves_send_and_assert_command(
+                    fprime_test_api, f"{load_switch}.TURN_OFF"
+                )
+            except Exception as err:
+                print(
+                    f"ina219_polling_test cleanup failed turning off {load_switch}: {err}"
+                )

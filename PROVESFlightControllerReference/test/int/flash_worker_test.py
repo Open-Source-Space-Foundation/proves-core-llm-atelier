@@ -14,19 +14,20 @@ import os
 import tempfile
 
 import pytest
-from common import proves_send_and_assert_command
-from fprime_gds.common.testing_fw.api import IntegrationTestAPI
-from ota_update_test import (
+from common import (
     FILE_MANAGER,
     PREPARE_TIMEOUT_S,
     UPDATE_TIMEOUT_S,
     UPDATER,
     WORKER,
-    _apply_uart_only_repeater,
-    _assert_uplink_chunk,
-    _onboard_crc,
-    _uplink_uart,
+    apply_uart_only_repeater,
+    assert_uplink_chunk,
+    onboard_crc,
+    proves_send_and_assert_command,
+    restore_default_repeater,
+    uplink_uart,
 )
+from fprime_gds.common.testing_fw.api import IntegrationTestAPI
 
 pytestmark = pytest.mark.uart_only
 
@@ -45,7 +46,7 @@ SLOT_BYTES = 1024 * 1024
 def _uplink(api: IntegrationTestAPI, local: str, dest: str) -> None:
     """Uplink ``local`` and wait for the board to report the whole file received."""
     api.clear_histories()
-    assert _uplink_uart(api, local, dest, 120), f"uplink of {dest} stalled"
+    assert uplink_uart(api, local, dest, 120), f"uplink of {dest} stalled"
     received = api.await_event(FILE_RECEIVED, args=[dest], start=0, timeout=30)
     assert received is not None, f"board sent no FileReceived for {dest}"
 
@@ -56,13 +57,20 @@ def _prepare(api: IntegrationTestAPI) -> None:
 
 
 def _cleanup(api: IntegrationTestAPI, paths: list[str]) -> None:
-    """Remove the test files and erase slot1 without hiding the test's own failure."""
-    try:
-        for path in paths:
+    """Remove test files, erase slot1, and restore downlinkRepeater without hiding a test failure."""
+    for path in paths:
+        try:
             api.send_command(f"{FILE_MANAGER}.RemoveFile", [path, "true"])
+        except Exception as err:
+            print(f"flash_worker_test cleanup failed removing {path}: {err}")
+    try:
         _prepare(api)
-    except AssertionError as err:
-        print(f"flash_worker_test cleanup failed: {err}")
+    except Exception as err:
+        print(f"flash_worker_test cleanup failed erasing slot1: {err}")
+    try:
+        restore_default_repeater(api)
+    except Exception as err:
+        print(f"flash_worker_test cleanup failed restoring downlinkRepeater: {err}")
 
 
 @pytest.fixture
@@ -73,14 +81,14 @@ def oversize_image(fprime_test_api: IntegrationTestAPI, start_gds):
     other, so the uplink stays short.
     """
     api = fprime_test_api
-    _assert_uplink_chunk(api)
-    _apply_uart_only_repeater(api)
+    assert_uplink_chunk(api)
     tag = os.getpid() % 100000
     a, b = f"/fwa{tag}.bin", f"/fwb{tag}.bin"
     with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tmp:
         tmp.write(os.urandom(SEED_BYTES))
         seed = tmp.name
     try:
+        apply_uart_only_repeater(api)
         for dest in (a, b):
             _uplink(api, seed, dest)
         sizes = {a: SEED_BYTES, b: SEED_BYTES}
@@ -92,7 +100,7 @@ def oversize_image(fprime_test_api: IntegrationTestAPI, start_gds):
             sizes[dst] += sizes[src]
             src, dst = dst, src
         big = src
-        crc = _onboard_crc(api, big)
+        crc = onboard_crc(api, big)
         assert crc is not None, f"no on-board CRC for {big}"
         yield big, crc
     finally:
@@ -142,15 +150,15 @@ def test_crc_mismatch_stops_before_the_write_loop(
 def test_image_that_fits_is_written(fprime_test_api: IntegrationTestAPI, start_gds):
     """A file that fits slot1, with the right CRC, still reports UpdateSucceeded."""
     api = fprime_test_api
-    _assert_uplink_chunk(api)
-    _apply_uart_only_repeater(api)
+    assert_uplink_chunk(api)
     dest = f"/fwok{os.getpid() % 100000}.bin"
     with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tmp:
         tmp.write(os.urandom(SEED_BYTES + 100))
         local = tmp.name
     try:
+        apply_uart_only_repeater(api)
         _uplink(api, local, dest)
-        crc = _onboard_crc(api, dest)
+        crc = onboard_crc(api, dest)
         assert crc is not None, f"no on-board CRC for {dest}"
         api.clear_histories()
         _prepare(api)
