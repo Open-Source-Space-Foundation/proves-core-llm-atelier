@@ -1,5 +1,11 @@
 name: SITL tests
-description: Run the ops day, the smoke run and the integration tests against the native_sim build in build-artifacts-sim, faster than real time. Stops every sim it started.
+description: Run the ops day, smoke run, integration tests, and slow integration tests against the native_sim build in build-artifacts-sim, faster than real time. Stops every sim it started and uploads SITL logs.
+
+inputs:
+  log-artifact-name:
+    description: Artifact name for uploaded SITL logs
+    required: false
+    default: sitl-logs
 
 runs:
   using: composite
@@ -52,3 +58,41 @@ runs:
       shell: bash
       run: |
         sim/stop-sil.sh "$RUNNER_TEMP/sitl"
+
+    # The default FILTER skips slow tests, and no other job runs them. Both
+    # test_safe_09/test_safe_10 and buffer_pool_test.py's 3x1000-chunk uplink
+    # cooldowns wait on the sim's flight clock (conftest.py patches time.sleep),
+    # so a pinned -no-rt sim finishes them in under a minute. This uses a
+    # separate boot because test_safe_10 runs sequences/startup.seq, which
+    # mutates event filters and telemetry/downlink dividers without restoring
+    # them. The 360000 flight-s budget (100 flight hours, matching sim/proof.sh)
+    # leaves headroom for -no-rt retries/stalls so the sim never hits -stop_at
+    # (which crashes in CameraHandler's destructor; see sim/README.md).
+    - name: SITL slow tests
+      env:
+        SIM_ARGS: -no-rt
+      shell: bash
+      run: |
+        sim/run-sil.sh "$RUNNER_TEMP/sitl-slow" 360000
+        make sim-test SIM_RUN="$RUNNER_TEMP/sitl-slow" FILTER="slow and not sync_sequence_number and not format_filesystem and not ota" PYTEST_ARGS="--bare-flight-controler-board --with-watchdog-jumper -rA"
+
+    - name: Stop slow-test sim
+      if: always()
+      shell: bash
+      run: |
+        sim/stop-sil.sh "$RUNNER_TEMP/sitl-slow"
+
+    - name: Upload SITL logs
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: ${{ inputs.log-artifact-name }}
+        path: |
+          ${{ runner.temp }}/sitl/*.log
+          ${{ runner.temp }}/sitl-smoke/*.log
+          ${{ runner.temp }}/sitl-slow/*.log
+          ${{ runner.temp }}/ops-day/*.log
+          logs
+          !logs/**/*.xlsx
+        if-no-files-found: ignore
+        retention-days: 7
