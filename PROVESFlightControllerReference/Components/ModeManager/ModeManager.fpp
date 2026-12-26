@@ -15,6 +15,7 @@ module Components {
         EXTERNAL_REQUEST = 4 @< Entered via external component request
         LORA = 5 @< Entered due to LoRa communication timeout or fault
         COMMAND_LOSS = 6 @< Entered due to loss of contact with ground
+        BATTERY_UNKNOWN = 7 @< Entered because the battery voltage could not be read
     }
 
     @ Port for notifying about mode changes
@@ -142,6 +143,14 @@ module Components {
             severity warning high \
             format "AUTO SAFE MODE ENTRY: reason={} voltage={}V"
 
+        @ The ground left BATTERY_UNKNOWN safe mode while the battery reads still fail (enabled), or a read
+        @ succeeded again (disabled). While enabled, failed reads do not re-enter safe mode.
+        event BatteryUnknownOverride(
+            enabled: bool @< Whether failed reads are being ignored
+        ) \
+            severity warning low \
+            format "Battery-unknown override enabled: {}"
+
         @ Event emitted when automatically exiting safe mode due to voltage recovery
         event AutoSafeModeExit(
             voltage: F32 @< Voltage that triggered recovery
@@ -219,6 +228,9 @@ module Components {
 
         @ Ticks since boot whose system voltage read failed; the low-battery checks were skipped on those ticks
         telemetry VoltageReadFailures: U32
+
+        @ True while failed battery reads are ignored because the ground left BATTERY_UNKNOWN safe mode
+        telemetry BatteryUnknownOverride: bool
 
         # ----------------------------------------------------------------------
         # Parameters

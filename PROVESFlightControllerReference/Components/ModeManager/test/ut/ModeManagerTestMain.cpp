@@ -156,6 +156,31 @@ TEST(Voltage, FailedReadDoesNotAutoRecover) {
     tester.testFailedVoltageReadDoesNotAutoRecover();
 }
 
+TEST(BatteryUnknown, FailedReadsEnterAndRecover) {
+    Components::ModeManagerTester tester;
+    tester.testFailedReadsEnterBatteryUnknown();
+}
+
+TEST(BatteryUnknown, GroundExitOverridesDeadSensor) {
+    Components::ModeManagerTester tester;
+    tester.testGroundExitOverridesDeadSensor();
+}
+
+TEST(BatteryUnknown, OverrideSurvivesReboot) {
+    Components::ModeManagerTester tester;
+    tester.testBatteryUnknownOverrideSurvivesReboot();
+}
+
+TEST(BatteryUnknown, OldStateFilePaddingSetsNoOverride) {
+    Components::ModeManagerTester tester;
+    tester.testOldStateFilePaddingSetsNoOverride();
+}
+
+TEST(BatteryUnknown, RestoredAfterReboot) {
+    Components::ModeManagerTester tester;
+    tester.testBatteryUnknownRestoredAfterReboot();
+}
+
 TEST(Parameters, DefaultsMatchFpp) {
     Components::ModeManagerTester tester;
     tester.testDefaultModeParametersMatchFpp();
