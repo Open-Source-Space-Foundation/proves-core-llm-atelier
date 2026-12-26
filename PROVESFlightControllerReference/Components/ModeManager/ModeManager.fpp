@@ -78,7 +78,7 @@ module Components {
         @ Ports to turn off LoadSwitch instances (6 face switches + 2 payload switches)
         output port loadSwitchTurnOff: [8] Fw.Signal
 
-        @ Port to get system voltage from INA219 manager; a FAILURE reading skips the low-battery check
+        @ Port to get system voltage from INA219 manager; FAILURE readings skip low-battery checks and debounce BATTERY_UNKNOWN
         output port voltageGet: Drv.VoltageGet
 
         @ Port to stop the watchdog, triggering a hardware power cycle
@@ -135,21 +135,13 @@ module Components {
             severity warning low \
             format "State persistence {} failed with status {}"
 
-        @ Event emitted when automatically entering safe mode due to low voltage
+        @ Event emitted when automatically entering safe mode due to low or unreadable battery voltage
         event AutoSafeModeEntry(
             reason: SafeModeReason @< Reason for entering safe mode
             voltage: F32 @< Voltage that triggered the entry (0 if N/A)
         ) \
             severity warning high \
             format "AUTO SAFE MODE ENTRY: reason={} voltage={}V"
-
-        @ The ground left BATTERY_UNKNOWN safe mode while the battery reads still fail (enabled), or a read
-        @ succeeded again (disabled). While enabled, failed reads do not re-enter safe mode.
-        event BatteryUnknownOverride(
-            enabled: bool @< Whether failed reads are being ignored
-        ) \
-            severity warning low \
-            format "Battery-unknown override enabled: {}"
 
         @ Event emitted when automatically exiting safe mode due to voltage recovery
         event AutoSafeModeExit(
@@ -212,6 +204,14 @@ module Components {
             severity warning high \
             format "Mode parameters invalid (entry={}V recovery={}V debounce={}s comm loss={}s) - defaults in use for the invalid group" \
             throttle 1
+
+        @ The ground left BATTERY_UNKNOWN safe mode while no valid battery read has been seen (enabled), or a read
+        @ succeeded again (disabled). While enabled, failed reads do not re-enter safe mode.
+        event BatteryUnknownOverride(
+            enabled: bool @< Whether failed reads are being ignored
+        ) \
+            severity warning low \
+            format "Battery-unknown override enabled: {}"
 
         # ----------------------------------------------------------------------
         # Telemetry

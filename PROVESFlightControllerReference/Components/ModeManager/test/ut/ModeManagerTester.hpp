@@ -146,6 +146,11 @@ class ModeManagerTester final : public ModeManagerGTestBase {
     void testBatteryUnknownOverrideSurvivesReboot();
     void testOldStateFilePaddingSetsNoOverride();
     void testBatteryUnknownRestoredAfterReboot();
+    void testBatteryUnknownOverrideClearPreservesCleanShutdown();
+    void testPreFirstTickExitAfterBatteryUnknownRebootLatchesOverride();
+    void testSingleFailedTickInOtherSafeModeDoesNotLatchOverride();
+    void testZeroVoltageWithFailureEntersBatteryUnknown();
+    void testBatteryUnknownOverrideSurvivesUnintendedReboot();
     void testDefaultModeParametersMatchFpp();
     void testEntryAtOrAboveRecoveryFallsBackToDefaults();
     void testZeroDebounceAndCommLossFallBackToDefaults();

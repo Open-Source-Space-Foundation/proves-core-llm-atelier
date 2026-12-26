@@ -143,7 +143,6 @@ telemetry packets ReferenceDeploymentPackets {
   packet HealthWarnings id 3 group 5 {
     CdhCore.$health.PingLateWarnings
     modeManager.VoltageReadFailures
-    modeManager.BatteryUnknownOverride
     ComCcsdsLora.commsBufferManager.NoBuffs
     #ComCcsdsSband.commsBufferManager.NoBuffs
     ComCcsdsUart.commsBufferManager.NoBuffs
@@ -155,6 +154,7 @@ telemetry packets ReferenceDeploymentPackets {
     comDriver.RxOverrunCount
     comDriver.RxBackpressureCount
     comDriver.TxDropCount
+    modeManager.BatteryUnknownOverride
   }
 
 

@@ -31,6 +31,8 @@ ModeManager ::ModeManager(const char* const compName)
       m_recoveryVoltageCounter(0),
       m_commandLossCounter(0),
       m_commandLossDebounce(false),
+      m_cleanShutdown(false),
+      m_lastVoltageRead(VoltageReadStatus::NONE),
       m_voltageUnknownCounter(0),
       m_batteryUnknownOverride(false),
       m_voltageReadFailures(0) {
@@ -62,14 +64,12 @@ void ModeManager ::run_handler(FwIndexType portNum, U32 context) {
     F32 voltage = this->getCurrentVoltage(valid);
     if (!valid) {
         this->m_voltageReadFailures++;
-        this->m_voltageUnknownCounter++;
+        this->m_lastVoltageRead = VoltageReadStatus::FAILED;
     } else {
-        this->m_voltageUnknownCounter = 0;
+        this->m_lastVoltageRead = VoltageReadStatus::VALID;
         if (this->m_batteryUnknownOverride) {
             // The sensor answers again, so a later failure counts afresh
-            this->m_batteryUnknownOverride = false;
-            this->log_WARNING_LO_BatteryUnknownOverride(false);
-            this->saveState();
+            this->setBatteryUnknownOverride(false, true);
         }
     }
 
@@ -82,30 +82,37 @@ void ModeManager ::run_handler(FwIndexType portNum, U32 context) {
         // - Debounce: configurable via SafeModeDebounceSeconds parameter (default 10s)
         // Unknown battery state -> safe mode after the same debounce, unless the ground has overridden the sensor.
         // A failed read is not a low battery: it breaks the run of low readings and skips the check.
-        if (!valid && !this->m_batteryUnknownOverride && this->m_voltageUnknownCounter >= params.debounceSeconds) {
-            this->log_WARNING_HI_AutoSafeModeEntry(Components::SafeModeReason::BATTERY_UNKNOWN, 0.0f);
-            this->enterSafeMode(Components::SafeModeReason::BATTERY_UNKNOWN, SafeModeSequence::RUN);
+        if (!valid) {
             this->m_safeModeVoltageCounter = 0;
-        } else if (valid && voltage < params.entryVoltage) {
-            this->m_safeModeVoltageCounter++;
-
-            if (this->m_safeModeVoltageCounter >= params.debounceSeconds) {
-                this->log_WARNING_HI_AutoSafeModeEntry(Components::SafeModeReason::LOW_BATTERY, voltage);
-                this->enterSafeMode(Components::SafeModeReason::LOW_BATTERY, SafeModeSequence::RUN);
-                this->m_safeModeVoltageCounter = 0;  // Reset counter
+            if (!this->m_batteryUnknownOverride) {
+                this->m_voltageUnknownCounter++;
+                if (this->m_voltageUnknownCounter >= params.debounceSeconds) {
+                    this->log_WARNING_HI_AutoSafeModeEntry(Components::SafeModeReason::BATTERY_UNKNOWN, 0.0f);
+                    this->enterSafeMode(Components::SafeModeReason::BATTERY_UNKNOWN, SafeModeSequence::RUN);
+                }
             }
         } else {
-            this->m_safeModeVoltageCounter = 0;
+            this->m_voltageUnknownCounter = 0;
+            if (voltage < params.entryVoltage) {
+                this->m_safeModeVoltageCounter++;
+
+                if (this->m_safeModeVoltageCounter >= params.debounceSeconds) {
+                    this->log_WARNING_HI_AutoSafeModeEntry(Components::SafeModeReason::LOW_BATTERY, voltage);
+                    this->enterSafeMode(Components::SafeModeReason::LOW_BATTERY, SafeModeSequence::RUN);
+                }
+            } else {
+                this->m_safeModeVoltageCounter = 0;
+            }
         }
 
         // Reset recovery counter when in normal mode
         this->m_recoveryVoltageCounter = 0;
 
     } else if (this->m_mode == SystemMode::SAFE_MODE) {
-        // Auto-recovery from safe mode (only if reason is LOW_BATTERY):
+        // Auto-recovery from safe mode (only if reason is LOW_BATTERY or BATTERY_UNKNOWN):
         // - Threshold: configurable via SafeModeRecoveryVoltage parameter (default 8.0V)
         // - Debounce: configurable via SafeModeDebounceSeconds parameter (default 10s)
-        // - BATTERY_UNKNOWN recovers the same way; SYSTEM_FAULT or GROUND_COMMAND require manual EXIT_SAFE_MODE
+        // - Other reasons (SYSTEM_FAULT, GROUND_COMMAND, etc.) require manual EXIT_SAFE_MODE
         if (this->m_safeModeReason == Components::SafeModeReason::LOW_BATTERY ||
             this->m_safeModeReason == Components::SafeModeReason::BATTERY_UNKNOWN) {
             if (valid && voltage > params.recoveryVoltage) {
@@ -123,8 +130,9 @@ void ModeManager ::run_handler(FwIndexType portNum, U32 context) {
         }
         // Note: If reason is SYSTEM_FAULT, GROUND_COMMAND, or EXTERNAL_REQUEST, no auto-recovery
 
-        // Reset safe mode entry counter when in safe mode
+        // Reset safe mode entry counters when in safe mode
         this->m_safeModeVoltageCounter = 0;
+        this->m_voltageUnknownCounter = 0;
     }
 
     // Check for command loss and trigger safe mode if timeout has expired
@@ -192,37 +200,10 @@ void ModeManager ::prepareForReboot_handler(FwIndexType portNum) {
     // This allows us to detect unintended reboots on next startup
     this->log_ACTIVITY_HI_PreparingForReboot();
 
-    // Save state with clean shutdown flag set
-    // We directly write to file here to ensure the flag is persisted
-    Os::File file;
-    Os::File::Status status = file.open(STATE_FILE_PATH, Os::File::OPEN_CREATE, Os::File::OVERWRITE);
-
-    if (status != Os::File::OP_OK) {
-        // Log failure - next boot will be misclassified as unintended reboot
-        Fw::LogStringArg opStr("shutdown-open");
-        this->log_WARNING_LO_StatePersistenceFailure(opStr, static_cast<I32>(status));
-        return;
-    }
-
-    PersistentState state;
-    state.mode = static_cast<U8>(this->m_mode);
-    state.safeModeEntryCount = this->m_safeModeEntryCount;
-    state.safeModeReason = static_cast<U8>(this->m_safeModeReason);
-    state.cleanShutdown = 1;  // Mark as clean shutdown
-    state.batteryUnknownOverride = this->m_batteryUnknownOverride ? 1 : 0;
-
-    FwSizeType bytesToWrite = sizeof(PersistentState);
-    FwSizeType bytesWritten = bytesToWrite;
-    Os::File::Status writeStatus = file.write(reinterpret_cast<U8*>(&state), bytesWritten, Os::File::WaitType::WAIT);
-
-    // Check if write succeeded and correct number of bytes written
-    if (writeStatus != Os::File::OP_OK || bytesWritten != bytesToWrite) {
-        // Log failure - next boot will be misclassified as unintended reboot
-        Fw::LogStringArg opStr("shutdown-write");
-        this->log_WARNING_LO_StatePersistenceFailure(opStr, static_cast<I32>(writeStatus));
-    }
-
-    file.close();
+    // Latch m_cleanShutdown so any subsequent state save before reboot (e.g. clearing
+    // m_batteryUnknownOverride during a COLD_RESET / STOP_WATCHDOG countdown) preserves cleanShutdown = 1.
+    this->m_cleanShutdown = true;
+    this->writeState("shutdown-open", "shutdown-write");
 }
 
 void ModeManager ::packetRouted_handler(FwIndexType portNum) {
@@ -248,11 +229,12 @@ void ModeManager ::EXIT_SAFE_MODE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
     // Already in NORMAL mode - idempotent success (older startup sequences send this on every boot)
     if (this->m_mode == SystemMode::SAFE_MODE) {
         this->log_ACTIVITY_HI_ExitingSafeMode();
-        if (this->m_voltageUnknownCounter > 0 && !this->m_batteryUnknownOverride) {
-            // The ground chose NORMAL knowing the battery reads fail: a dead sensor must not trap the board in
-            // BATTERY_UNKNOWN safe mode. exitSafeMode persists the override, so it survives a reboot.
-            this->m_batteryUnknownOverride = true;
-            this->log_WARNING_LO_BatteryUnknownOverride(true);
+        if (this->m_safeModeReason == Components::SafeModeReason::BATTERY_UNKNOWN &&
+            this->m_lastVoltageRead != VoltageReadStatus::VALID && !this->m_batteryUnknownOverride) {
+            // The ground chose NORMAL from BATTERY_UNKNOWN while no valid read has been seen: a dead sensor
+            // must not trap the board in BATTERY_UNKNOWN safe mode. exitSafeMode persists the override, so it
+            // survives a reboot.
+            this->setBatteryUnknownOverride(true, false);
         }
         this->exitSafeMode();
     }
@@ -275,6 +257,9 @@ void ModeManager ::GET_SAFE_MODE_REASON_cmdHandler(FwOpcodeType opCode, U32 cmdS
 // ----------------------------------------------------------------------
 
 void ModeManager ::loadState() {
+    this->m_cleanShutdown = false;
+    this->m_lastVoltageRead = VoltageReadStatus::NONE;
+
     Os::File file;
     Os::File::Status status = file.open(STATE_FILE_PATH, Os::File::OPEN_READ);
 
@@ -375,21 +360,25 @@ void ModeManager ::useDefaultState() {
 }
 
 void ModeManager ::saveState() {
+    this->writeState("save-open", "save-write");
+}
+
+void ModeManager ::writeState(const char* openOp, const char* writeOp) {
     Os::File file;
     Os::File::Status status = file.open(STATE_FILE_PATH, Os::File::OPEN_CREATE, Os::File::OVERWRITE);
 
     if (status != Os::File::OP_OK) {
         // Log failure to open file, but allow component to continue
-        Fw::LogStringArg opStr("save-open");
+        Fw::LogStringArg opStr(openOp);
         this->log_WARNING_LO_StatePersistenceFailure(opStr, static_cast<I32>(status));
         return;
     }
 
-    PersistentState state;
+    PersistentState state = {};
     state.mode = static_cast<U8>(this->m_mode);
     state.safeModeEntryCount = this->m_safeModeEntryCount;
     state.safeModeReason = static_cast<U8>(this->m_safeModeReason);
-    state.cleanShutdown = 0;  // Default to unclean - only prepareForReboot sets this to 1
+    state.cleanShutdown = this->m_cleanShutdown ? 1 : 0;
     state.batteryUnknownOverride = this->m_batteryUnknownOverride ? 1 : 0;
 
     FwSizeType bytesToWrite = sizeof(PersistentState);
@@ -400,11 +389,20 @@ void ModeManager ::saveState() {
     if (writeStatus != Os::File::OP_OK || bytesWritten != bytesToWrite) {
         // Log failure but allow component to continue operating
         // This is critical - we don't want to crash during safe mode entry
-        Fw::LogStringArg opStr("save-write");
+        Fw::LogStringArg opStr(writeOp);
         this->log_WARNING_LO_StatePersistenceFailure(opStr, static_cast<I32>(writeStatus));
     }
 
     file.close();
+}
+
+void ModeManager ::setBatteryUnknownOverride(bool enabled, bool persist) {
+    this->m_batteryUnknownOverride = enabled;
+    this->log_WARNING_LO_BatteryUnknownOverride(enabled);
+    this->tlmWrite_BatteryUnknownOverride(enabled);
+    if (persist) {
+        this->saveState();
+    }
 }
 
 void ModeManager ::enterSafeMode(Components::SafeModeReason reason, SafeModeSequence sequence) {
@@ -416,6 +414,8 @@ void ModeManager ::enterSafeMode(Components::SafeModeReason reason, SafeModeSequ
     this->m_mode = SystemMode::SAFE_MODE;
     this->m_safeModeEntryCount++;
     this->m_safeModeReason = reason;
+    this->m_safeModeVoltageCounter = 0;
+    this->m_voltageUnknownCounter = 0;
 
     // Build reason string for event log
     Fw::LogStringArg reasonStr;
@@ -563,7 +563,7 @@ void ModeManager::commandLossCheck(U32 commLossSeconds) {
         U32 commandLossDuration = this->m_commandLossCounter;
         this->log_WARNING_HI_CommandLossDetected(commandLossDuration);
 
-        // Already in safe mode: keep its reason (a LOW_BATTERY reason must keep its auto recovery)
+        // Already in safe mode: keep its reason (LOW_BATTERY and BATTERY_UNKNOWN must keep auto recovery)
         if (this->m_mode == SystemMode::NORMAL) {
             this->enterSafeMode(Components::SafeModeReason::COMMAND_LOSS, SafeModeSequence::RUN);
         }

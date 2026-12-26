@@ -116,7 +116,7 @@ When exiting SAFE_MODE, the ModeManager:
 
 On system initialization, the ModeManager:
 1. Reads persistent state from `/mode_state.bin`
-2. Restores `m_mode`, `m_safeModeEntryCount`, and `m_safeModeReason`
+2. Restores `m_mode`, `m_safeModeEntryCount`, `m_safeModeReason`, and `m_batteryUnknownOverride`
 3. Checks `cleanShutdown` flag:
    - If `cleanShutdown = 1`: Clean boot, restore physical hardware to match saved mode
    - If `cleanShutdown = 0` AND `m_mode = NORMAL`: Unintended reboot detected → Enter SAFE_MODE with reason `SYSTEM_FAULT`
@@ -142,8 +142,8 @@ On system initialization, the ModeManager:
 - `m_safeModeReason` = {`LOW_BATTERY`, `SYSTEM_FAULT`, `GROUND_COMMAND`, `EXTERNAL_REQUEST`, `LORA`, `COMMAND_LOSS`, `BATTERY_UNKNOWN`}
 - All 8 load switches are OFF
 - Voltage recovery monitoring active only if `reason` is `LOW_BATTERY` or `BATTERY_UNKNOWN`
-- Recovery counter (`m_recoveryVoltageCounter`) tracks consecutive recovery readings (if LOW_BATTERY)
-- Low voltage counter (`m_safeModeVoltageCounter`) is reset to 0
+- Recovery counter (`m_recoveryVoltageCounter`) tracks consecutive recovery readings (if `LOW_BATTERY` or `BATTERY_UNKNOWN`)
+- Entry counters (`m_safeModeVoltageCounter`, `m_voltageUnknownCounter`) are reset to 0
 
 ## Voltage Hysteresis
 
@@ -162,12 +162,17 @@ All voltage-triggered transitions use a configurable debounce period (default: 1
 ```
 NORMAL → SAFE_MODE (Low Voltage):
   - Counter increments each second voltage < 6.7V
-  - Counter resets to 0 if voltage >= 6.7V
+  - Counter resets to 0 if voltage >= 6.7V or on a failed read
+  - Transition occurs when counter >= 10
+
+NORMAL → SAFE_MODE (Battery Unknown):
+  - Counter increments each second the voltage read fails (unless the ground override is active)
+  - Counter resets to 0 when a read succeeds or on safe-mode entry
   - Transition occurs when counter >= 10
 
 SAFE_MODE → NORMAL (Auto-Recovery):
-  - Counter increments each second voltage > 8.0V AND reason is LOW_BATTERY or BATTERY_UNKNOWN
-  - Counter resets to 0 if voltage <= 8.0V
+  - Counter increments each second a valid read has voltage > 8.0V AND reason is LOW_BATTERY or BATTERY_UNKNOWN
+  - Counter resets to 0 if voltage <= 8.0V or the read fails
   - Transition occurs when counter >= 10
 ```
 
@@ -190,7 +195,7 @@ Only the `LOW_BATTERY` and `BATTERY_UNKNOWN` reasons allow automatic recovery. O
 
 If the battery sensor fails but the battery is healthy, BATTERY_UNKNOWN would hold the board in safe mode. The ground clears this by sending EXIT_SAFE_MODE while reads still fail:
 
-- The override starts on any EXIT_SAFE_MODE sent while the latest read failed, whatever the safe-mode reason. Operators must treat that command as turning battery protection off.
+- The override starts when EXIT_SAFE_MODE leaves `BATTERY_UNKNOWN` safe mode while no valid read has been seen (latest read failed, or before the first 1 Hz tick after rebooting into persisted `BATTERY_UNKNOWN`). Leaving any other safe-mode reason does not set the override; if the sensor is dead, the board debounces into `BATTERY_UNKNOWN` so operators explicitly observe the sensor fault before overriding it.
 - The board stays in NORMAL and does not re-enter BATTERY_UNKNOWN. `BatteryUnknownOverride` telemetry reads true and the `BatteryUnknownOverride(true)` event is logged.
 - The override is saved in `/mode_state.bin` and survives reboots.
 - The first good read ends it (`BatteryUnknownOverride(false)`). Low-battery protection then works as before, and a later run of failures enters BATTERY_UNKNOWN again.
@@ -198,11 +203,13 @@ If the battery sensor fails but the battery is healthy, BATTERY_UNKNOWN would ho
 
 ## Telemetry Channels
 
-The ModeManager publishes telemetry every 1Hz via the `run` handler:
+The ModeManager publishes telemetry every 1Hz via the `run` handler (and immediately on mode or override transitions):
 
 - `CurrentMode`: U8 (1 = SAFE_MODE, 2 = NORMAL)
-- `CurrentSafeModeReason`: SafeModeReason enum (0-5)
+- `CurrentSafeModeReason`: SafeModeReason enum (0-7)
 - `SafeModeEntryCount`: U32 (cumulative count, persisted across reboots)
+- `VoltageReadFailures`: U32 (ticks since boot whose voltage read failed)
+- `BatteryUnknownOverride`: bool (true while failed battery reads are overridden)
 
 ## Implementation Details
 
@@ -225,13 +232,14 @@ The ModeManager publishes telemetry every 1Hz via the `run` handler:
 ### Persistent State Structure
 ```cpp
 struct PersistentState {
-    U8 mode;                 // Current mode (1 = SAFE_MODE, 2 = NORMAL)
-    U32 safeModeEntryCount;  // Number of times safe mode entered
-    U8 safeModeReason;       // Reason for safe mode entry (0-5)
-    U8 cleanShutdown;        // Clean shutdown flag (1 = clean, 0 = unclean)
+    U8 mode;                    // Current mode (1 = SAFE_MODE, 2 = NORMAL)
+    U32 safeModeEntryCount;     // Number of times safe mode entered
+    U8 safeModeReason;          // Reason for safe mode entry (0-7)
+    U8 cleanShutdown;           // Clean shutdown flag (1 = clean, 0 = unclean)
+    U8 batteryUnknownOverride;  // Ground override (1 = active, 0 = inactive)
 };
 ```
-Stored at: `/mode_state.bin` (size is architecture-dependent due to struct padding, typically 8-12 bytes)
+Stored at: `/mode_state.bin` (12 bytes, enforced by `static_assert(sizeof(PersistentState) == 12)`)
 
 ## Testing Validation
 

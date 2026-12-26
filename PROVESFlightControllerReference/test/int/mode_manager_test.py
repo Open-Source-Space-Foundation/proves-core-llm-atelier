@@ -67,6 +67,7 @@ SAFE_MODE_REASON_GROUND_COMMAND = "GROUND_COMMAND"
 SAFE_MODE_REASON_EXTERNAL_REQUEST = "EXTERNAL_REQUEST"
 SAFE_MODE_REASON_LORA = "LORA"
 SAFE_MODE_REASON_COMMAND_LOSS = "COMMAND_LOSS"
+SAFE_MODE_REASON_BATTERY_UNKNOWN = "BATTERY_UNKNOWN"
 
 # COMM_LOSS_TIME default value in days (matches ModeManager.fpp: 3*60*60*24 seconds)
 COMM_LOSS_TIME_DAYS = 3
@@ -1014,36 +1015,50 @@ def test_safe_16_unreadable_battery_enters_safe_mode(
     Failed battery reads put the board in BATTERY_UNKNOWN safe mode after the debounce. A ground
     EXIT_SAFE_MODE overrides the dead sensor so it stays NORMAL, and a good read ends the override.
     """
-    _set_param(fprime_test_api, "SafeModeDebounceSeconds", "2")
+    debounce_s = 2
+    _set_param(fprime_test_api, "SafeModeDebounceSeconds", str(debounce_s))
     sensor = "ina219_sys.txt"
+    sensor_path = os.path.join(SIM_RUN_DIR, sensor)
     try:
         fprime_test_api.clear_histories()
         _write_sim_sensor(sensor, "fetch-error")
         entry = fprime_test_api.assert_event(
             f"{component}.AutoSafeModeEntry", timeout=15
         )
-        assert str(entry.args[0].val) == "BATTERY_UNKNOWN"
+        assert str(entry.args[0].val) == SAFE_MODE_REASON_BATTERY_UNKNOWN
         assert get_current_mode(fprime_test_api) == MODE_SAFE_MODE
 
         proves_send_and_assert_command(fprime_test_api, f"{component}.EXIT_SAFE_MODE")
-        override = fprime_test_api.assert_event(
+        # A retry clears histories before re-sending EXIT_SAFE_MODE, and a second send in NORMAL
+        # is an OK no-op that does not re-emit the one-shot BatteryUnknownOverride event; fall back
+        # to BatteryUnknownOverride telemetry if a retry dropped the event.
+        override = fprime_test_api.await_event(
             f"{component}.BatteryUnknownOverride", start=0, timeout=5
         )
-        assert override.args[0].val is True
+        if override is not None:
+            assert override.args[0].val is True
+        else:
+            override_tlm = fprime_test_api.assert_telemetry(
+                f"{component}.BatteryUnknownOverride", value=True, start=0, timeout=35
+            )
+            assert override_tlm.get_val() is True
         fprime_test_api.clear_histories()
-        time.sleep(SAFE_MODE_DEBOUNCE_SECONDS)
+        time.sleep(debounce_s + 2)
         fprime_test_api.assert_event_count(0, f"{component}.AutoSafeModeEntry")
         assert get_current_mode(fprime_test_api) == MODE_NORMAL
 
         fprime_test_api.clear_histories()
-        os.remove(os.path.join(SIM_RUN_DIR, sensor))
+        os.remove(sensor_path)
         cleared = fprime_test_api.assert_event(
             f"{component}.BatteryUnknownOverride", timeout=5
         )
         assert cleared.args[0].val is False
     finally:
-        if os.path.exists(os.path.join(SIM_RUN_DIR, sensor)):
-            os.remove(os.path.join(SIM_RUN_DIR, sensor))
+        if os.path.exists(sensor_path):
+            os.remove(sensor_path)
+            # Wait for a valid 1 Hz read tick so EXIT_SAFE_MODE below sees a healthy sensor
+            # and cannot latch BatteryUnknownOverride(true).
+            time.sleep(2)
         if get_current_mode(fprime_test_api) == MODE_SAFE_MODE:
             proves_send_and_assert_command(
                 fprime_test_api, f"{component}.EXIT_SAFE_MODE"

@@ -25,7 +25,7 @@ The ModeManager component manages system operational modes and orchestrates tran
 | MM0013 | The ModeManager shall use the default value of a mode parameter group when SafeModeRecoveryVoltage is not above SafeModeEntryVoltage, SafeModeDebounceSeconds is 0, or COMM_LOSS_TIME is under 1 s, and report it | Unit Testing |
 | MM0014 | The ModeManager shall run mode transitions one at a time: every handler that reads or changes the mode holds the component lock | Inspection |
 | MM0015 | The ModeManager shall enter safe mode with reason BATTERY_UNKNOWN from NORMAL when the voltage read fails on SafeModeDebounceSeconds consecutive ticks | Unit Testing, Integration Testing |
-| MM0016 | The ModeManager shall not re-enter BATTERY_UNKNOWN safe mode after an EXIT_SAFE_MODE sent while reads fail, until a read succeeds; this override persists across reboots | Unit Testing (reboot), Integration Testing (override) |
+| MM0016 | The ModeManager shall not re-enter BATTERY_UNKNOWN safe mode after an EXIT_SAFE_MODE leaves BATTERY_UNKNOWN while no valid read has been seen, until a read succeeds; this override persists across reboots | Unit Testing (reboot), Integration Testing (override) |
 
 ## Class Diagram
 
@@ -138,7 +138,7 @@ Parameters can be modified at runtime via `PRM_SET` commands. Each tick checks t
 | SafeModeEntryCount | U32 | Times safe mode entered (persists across reboots) |
 | CurrentSafeModeReason | SafeModeReason | Current reason (NONE if not in safe mode) |
 | VoltageReadFailures | U32 | Ticks since boot whose voltage read failed (low-battery checks skipped on those ticks) |
-| BatteryUnknownOverride | bool | True while failed reads are ignored after a ground EXIT_SAFE_MODE |
+| BatteryUnknownOverride | bool | True while failed reads are ignored after exiting BATTERY_UNKNOWN safe mode |
 
 ## State Persistence
 
@@ -232,7 +232,7 @@ sequenceDiagram
 - **Hysteresis**: Entry threshold (6.7V) < Recovery threshold (8.0V) prevents oscillation
 - **Debounce**: Configurable consecutive samples prevent spurious transitions
 - **Reason tracking**: Only LOW_BATTERY and BATTERY_UNKNOWN allow auto-recovery; other reasons require manual EXIT_SAFE_MODE
-- **Unknown battery**: A board that cannot read its battery cannot rule out a draining bus, so it sheds load. If the sensor is dead rather than the battery, the ground sends EXIT_SAFE_MODE while reads still fail. That sets a persisted override, so the board stays in NORMAL across reboots until the first good read clears it
+- **Unknown battery**: A board that cannot read its battery cannot rule out a draining bus, so it sheds load. If the sensor is dead rather than the battery, the ground sends EXIT_SAFE_MODE from BATTERY_UNKNOWN while no valid read has been seen. That sets a persisted override, so the board stays in NORMAL across reboots until the first good read clears it
 - **Mode query**: Both pull (getMode) and push (modeChanged) patterns supported
 - **Command loss ownership**: ProvesRouter signals `packetRouted` on each routed packet; ModeManager owns the timer and the mode transition, keeping routing and mode management as separate concerns
 - **Command loss thread safety**: `m_commandLossStartTime` is protected by `m_commandLossMutex` since `packetRouted_handler` (called from the radio thread) and `run_handler` (called from the rate group thread) may run concurrently
