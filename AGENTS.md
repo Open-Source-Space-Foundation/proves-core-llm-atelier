@@ -697,7 +697,7 @@ Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-
 
 ### Review ledger
 
-Every review round on an agent fix PR ends with an `agent-review` record that `tools/agent_metrics.py` reads. See `docs/agents/review-record.md`.
+Every review round on an agent fix PR ends with an `agent-review` record that `tools/agent_metrics.py` reads. See `docs/agents/review-record.md`. A failed bench run gets an `agent-bench` cause record.
 
 ### Domain docs
 

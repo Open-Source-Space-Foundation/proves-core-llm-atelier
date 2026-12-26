@@ -3,7 +3,8 @@
 Each review round on an agent fix PR leaves one machine-readable record. The
 `agent-metrics` workflow reads these records with `tools/agent_metrics.py` to
 measure the loop: time from ticket to merge, how many rounds a PR needs, how
-many findings of each kind each round finds, and what the agents cost.
+many findings of each kind each round finds, what the agents cost, and how the
+fixes fared on the bench.
 
 GitHub already records times, commits, CI results and the order of rounds. The
 record holds only what GitHub cannot know: what each finding is, and what
@@ -87,6 +88,45 @@ the same PR replaces the earlier one. When one session works on several PRs,
 post its running total on each PR as that PR finishes, and do not update the
 earlier PRs' records: the tool charges each PR the increase since the
 session's previous record.
+
+## Record why a bench run failed
+
+The tool reads bench results from GitHub. A bench run counts only when an
+`integration-uart` or `integration-radio` job ran to a pass or a fail
+(including a timeout); a run whose board jobs were all skipped or cancelled
+before finishing tested nothing. Runs on `scratch/*` branches are bisect probes
+and do not count. A PR is on the board in a run of its own branch (the
+`test-bench` label), or in a batch run whose head holds its merge commit and
+not a revert of it.
+
+GitHub cannot say why a run failed. Whoever triages the failure posts one
+comment per cause:
+
+```html
+<!-- agent-bench {"run": 51554227719, "cause": "unproven"} -->
+```
+
+- `run`: the bench workflow run id.
+- `cause`: `pr` (the PR's own code or test), `older-bug` (a defect the PR did
+  not add), `bench-fault` (the bench, runner or network), or `unproven` (no
+  cause shown yet).
+- Post a `pr` record on the PR at fault. Post other causes on the PR that ran
+  the bench (the batch PR for a batch run). Any concrete cause (`pr`,
+  `older-bug`, `bench-fault`) for a run supersedes `unproven` on any PR, so post
+  the proven cause once the logs show it (edit the earlier comment to retract a
+  mistaken concrete cause).
+
+A failed run with no record counts as `untriaged`. A run with multiple concrete
+causes counts once under each, whether posted on different PRs or in the same
+or separate comments on one PR. Each merged, reviewed PR gets one bench
+outcome:
+
+| Outcome | Meaning |
+| --- | --- |
+| `reverted` | A commit reverted its merge |
+| `bench-caught` | A `pr` record names it: the bench caught its fault |
+| `passed` | It was on the board in a passing run |
+| `pending` | Not reverted, not blamed (`pr`), and not yet in a passing board run |
 
 ## The `ledger` check
 
