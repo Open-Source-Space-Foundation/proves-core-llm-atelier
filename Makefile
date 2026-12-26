@@ -146,16 +146,16 @@ SIM_RUN ?= /tmp/sitl
 SIM_DEPLOYMENT := build-artifacts-sim/zephyr/fprime-zephyr-deployment
 # fprime-gds 4.4's pytest plugin takes the dictionary from fprime-gds.yml (the flight build) over --deployment.
 SIM_DICTIONARY := $(SIM_DEPLOYMENT)/dict/ReferenceDeploymentTopologyDictionary.json
+# File packets larger than 204 B overflow the 248 B TC frame, and back-to-back packets
+# overrun the flight UART driver's 1 KiB receive ring, which drains 64 B per 10 Hz tick.
+FILE_UPLINK_ARGS ?= --file-uplink-chunk-size 204 --file-uplink-cooldown 0.4
 .PHONY: sim-test
 # The tests' sleeps wait on the sim's flight clock (sim/clock_sim.c), so they last the same flight time at any sim speed.
 sim-test: ## Run integration tests against the sim that sim/run-sil.sh $(SIM_RUN) started (set TEST, PYTEST_ARGS)
 	@PROVES_SEQUENCE_NUMBER_FILE=$(SIM_RUN)/sequence_number.bin PROVES_FLIGHT_CLOCK_FILE=$(SIM_RUN)/flight_clock.bin \
 		$(MAKE) --no-print-directory test-integration TEST_DEPLOYMENT=$(SIM_DEPLOYMENT) \
-		PYTEST_ARGS="--dictionary $(SIM_DICTIONARY) $(PYTEST_ARGS)"
+		PYTEST_ARGS="--dictionary $(SIM_DICTIONARY) $(FILE_UPLINK_ARGS) $(PYTEST_ARGS)"
 
-# File packets larger than 204 B overflow the 248 B TC frame, and back-to-back packets
-# overrun the flight UART driver's 1 KiB receive ring, which drains 64 B per 10 Hz tick.
-FILE_UPLINK_ARGS := --file-uplink-chunk-size 204 --file-uplink-cooldown 0.4
 .PHONY: sim-ops-day
 # Stops at the first failed step: every later step builds on the board state it left.
 sim-ops-day: uv ## Run the ops-day scenario against a sim that sim/run-sil.sh $(SIM_RUN) started on a fresh flash image

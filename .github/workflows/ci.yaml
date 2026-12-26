@@ -151,20 +151,8 @@ jobs:
           make sim-build || { rm -rf build-fprime-native_sim build-artifacts-sim && make sim-build; }
 
       - uses: ./.github/actions/sitl-tests
-
-      - name: Upload SITL logs
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: sitl-logs
-          path: |
-            ${{ runner.temp }}/sitl/*.log
-            ${{ runner.temp }}/sitl-smoke/*.log
-            ${{ runner.temp }}/ops-day/*.log
-            logs
-            !logs/**/*.xlsx
-          if-no-files-found: ignore
-          retention-days: 7
+          log-artifact-name: sitl-logs
 
   # native_sim proper is a 32-bit x86 build, the flight controller's word size.
   # A hosted runner builds it from scratch, so it runs once a change is on main.
@@ -223,20 +211,8 @@ jobs:
           cache-hit: ${{ steps.ccache.outputs.cache-hit }}
 
       - uses: ./.github/actions/sitl-tests
-
-      - name: Upload SITL logs
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: sitl-32bit-logs
-          path: |
-            ${{ runner.temp }}/sitl/*.log
-            ${{ runner.temp }}/sitl-smoke/*.log
-            ${{ runner.temp }}/ops-day/*.log
-            logs
-            !logs/**/*.xlsx
-          if-no-files-found: ignore
-          retention-days: 7
+          log-artifact-name: sitl-32bit-logs
 
   fprime-ut:
     needs: changes

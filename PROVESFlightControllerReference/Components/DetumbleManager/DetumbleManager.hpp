@@ -6,6 +6,8 @@
 #ifndef Components_DetumbleManager_HPP
 #define Components_DetumbleManager_HPP
 
+#include <array>
+
 #include "PROVESFlightControllerReference/Components/DetumbleManager/BDot.hpp"
 #include "PROVESFlightControllerReference/Components/DetumbleManager/DetumbleManagerComponentAc.hpp"
 #include "PROVESFlightControllerReference/Components/DetumbleManager/Magnetorquer.hpp"
@@ -75,15 +77,26 @@ class DetumbleManager final : public DetumbleManagerComponentBase {
     //  Private helper methods
     // ----------------------------------------------------------------------
 
-    //! Turn the magnetorquers on based on the provided values
-    void startMagnetorquers(I8 x_plus_drive_level,
-                            I8 x_minus_drive_level,
-                            I8 y_plus_drive_level,
-                            I8 y_minus_drive_level,
-                            I8 z_minus_drive_level);
+    //! Drive level for each coil, indexed by MagnetorquerCoil
+    using DriveLevels = std::array<I8, MagnetorquerCoil::NUM_CONSTANTS>;
 
-    //! Turn the magnetorquers off based on the provided values
+    //! Send a drive level to one coil. An unconnected coil counts as success.
+    Fw::Success startCoil(MagnetorquerCoil::T coil, I8 drive_level);
+
+    //! Stop one coil. An unconnected coil counts as success.
+    Fw::Success stopCoil(MagnetorquerCoil::T coil);
+
+    //! Send each coil its drive level and record which coils may be energized
+    void startMagnetorquers(const DriveLevels& drive_levels);
+
+    //! Stop every coil that may be energized. A coil whose stop fails stays marked and is retried on the next call.
     void stopMagnetorquers();
+
+    //! True while any coil may still be driving
+    bool anyCoilEnergized() const;
+
+    //! Stop the coils and return to the start of a fresh detumble cycle
+    void resetCycle();
 
     //! Parameter update handler
     void parameterUpdated(FwPrmIdType id  //!< The parameter ID
@@ -116,17 +129,11 @@ class DetumbleManager final : public DetumbleManagerComponentBase {
     //! Actions to perform in the SENSING_MAGNETIC_FIELD state
     void stateSensingMagneticFieldActions();
 
-    //! Actions to perform in the ACTUATING_BDOT state
-    void stateActuatingBDotActions();
+    //! Start a torque pulse with the given drive levels and enter the given actuating state
+    void beginTorque(const DriveLevels& drive_levels, DetumbleState::T actuating_state);
 
-    //! Actions to perform when entering the ACTUATING_BDOT state
-    void stateEnterActuatingBDotActions();
-
-    //! Actions to perform when exiting the ACTUATING_BDOT state
-    void stateExitActuatingBDotActions();
-
-    //! Actions to perform in the ACTUATING_HYSTERESIS state
-    void stateActuatingHysteresisActions();
+    //! Actions to perform in the ACTUATING_BDOT and ACTUATING_HYSTERESIS states: end the pulse after TORQUE_DURATION
+    void stateActuatingActions();
 
   private:
     // ----------------------------------------------------------------------
@@ -147,6 +154,9 @@ class DetumbleManager final : public DetumbleManagerComponentBase {
 
     Fw::Time m_cooldown_start_time = Fw::ZERO_TIME;  //!< Cooldown start time
     Fw::Time m_torque_start_time = Fw::ZERO_TIME;    //!< Torque start time
+
+    std::array<bool, MagnetorquerCoil::NUM_CONSTANTS> m_coil_energized{};     //!< Coils that may be driving
+    std::array<bool, MagnetorquerCoil::NUM_CONSTANTS> m_coil_stop_failing{};  //!< Coils whose last stop failed
 
     Fw::Time last_cycle_time = Fw::ZERO_TIME;  //!< Time of last run cycle
 };

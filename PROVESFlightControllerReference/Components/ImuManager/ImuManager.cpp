@@ -41,7 +41,8 @@ void ImuManager ::configure(const struct device* lis2mdl, const struct device* l
 // ----------------------------------------------------------------------
 
 void ImuManager ::run_handler(FwIndexType portNum, U32 context) {
-    Fw::Success condition;  // Ignoring for now
+    // Each read reports its own failure, and the telemetry keeps the last good sample
+    Fw::Success condition;
     Drv::Acceleration acceleration = this->accelerationGet_handler(0, condition);
     Drv::AngularVelocity angular_velocity = this->angularVelocityGet_handler(0, condition);
     Drv::MagneticField magnetic_field = this->magneticFieldGet_handler(0, condition);
@@ -66,17 +67,18 @@ Drv::Acceleration ImuManager ::accelerationGet_handler(FwIndexType portNum, Fw::
     }
     this->log_WARNING_HI_Lsm6dsoDeviceNotReady_ThrottleClear();
 
-    sensor_sample_fetch_chan(this->m_lsm6dso, SENSOR_CHAN_ACCEL_XYZ);
+    struct sensor_value xyz[3];
+    const int status = this->readXyz(this->m_lsm6dso, SENSOR_CHAN_ACCEL_XYZ, xyz);
+    if (status != 0) {
+        this->log_WARNING_HI_AccelerationReadFailed(status);
+        return Drv::Acceleration(0.0, 0.0, 0.0);
+    }
+    this->log_WARNING_HI_AccelerationReadFailed_ThrottleClear();
 
-    struct sensor_value x, y, z;
-    sensor_channel_get(this->m_lsm6dso, SENSOR_CHAN_ACCEL_X, &x);
-    sensor_channel_get(this->m_lsm6dso, SENSOR_CHAN_ACCEL_Y, &y);
-    sensor_channel_get(this->m_lsm6dso, SENSOR_CHAN_ACCEL_Z, &z);
+    this->applyAxisOrientation(xyz[0], xyz[1], xyz[2]);
 
-    this->applyAxisOrientation(x, y, z);
-
-    Drv::Acceleration acceleration =
-        Drv::Acceleration(sensor_value_to_double(&x), sensor_value_to_double(&y), sensor_value_to_double(&z));
+    Drv::Acceleration acceleration = Drv::Acceleration(sensor_value_to_double(&xyz[0]), sensor_value_to_double(&xyz[1]),
+                                                       sensor_value_to_double(&xyz[2]));
 
     this->tlmWrite_Acceleration(acceleration);
 
@@ -93,17 +95,18 @@ Drv::AngularVelocity ImuManager ::angularVelocityGet_handler(FwIndexType portNum
     }
     this->log_WARNING_HI_Lsm6dsoDeviceNotReady_ThrottleClear();
 
-    sensor_sample_fetch_chan(this->m_lsm6dso, SENSOR_CHAN_GYRO_XYZ);
+    struct sensor_value xyz[3];
+    const int status = this->readXyz(this->m_lsm6dso, SENSOR_CHAN_GYRO_XYZ, xyz);
+    if (status != 0) {
+        this->log_WARNING_HI_AngularVelocityReadFailed(status);
+        return Drv::AngularVelocity(0.0, 0.0, 0.0);
+    }
+    this->log_WARNING_HI_AngularVelocityReadFailed_ThrottleClear();
 
-    struct sensor_value x, y, z;
-    sensor_channel_get(this->m_lsm6dso, SENSOR_CHAN_GYRO_X, &x);
-    sensor_channel_get(this->m_lsm6dso, SENSOR_CHAN_GYRO_Y, &y);
-    sensor_channel_get(this->m_lsm6dso, SENSOR_CHAN_GYRO_Z, &z);
+    this->applyAxisOrientation(xyz[0], xyz[1], xyz[2]);
 
-    this->applyAxisOrientation(x, y, z);
-
-    Drv::AngularVelocity angular_velocity =
-        Drv::AngularVelocity(sensor_value_to_double(&x), sensor_value_to_double(&y), sensor_value_to_double(&z));
+    Drv::AngularVelocity angular_velocity = Drv::AngularVelocity(
+        sensor_value_to_double(&xyz[0]), sensor_value_to_double(&xyz[1]), sensor_value_to_double(&xyz[2]));
 
     this->tlmWrite_AngularVelocity(angular_velocity);
 
@@ -114,10 +117,10 @@ Drv::AngularVelocity ImuManager ::angularVelocityGet_handler(FwIndexType portNum
 F64 ImuManager ::angularVelocityMagnitudeGet_handler(FwIndexType portNum,
                                                      Fw::Success& condition,
                                                      const Components::AngularUnit& unit) {
-    condition = Fw::Success::FAILURE;
-
-    // Get angular velocity
     Drv::AngularVelocity angular_velocity = this->angularVelocityGet_handler(0, condition);
+    if (condition != Fw::Success::SUCCESS) {
+        return 0.0;
+    }
 
     // Compute magnitude
     F64 magnitude = std::sqrt(angular_velocity.get_x() * angular_velocity.get_x() +
@@ -141,20 +144,21 @@ Drv::MagneticField ImuManager ::magneticFieldGet_handler(FwIndexType portNum, Fw
     }
     this->log_WARNING_HI_Lis2mdlDeviceNotReady_ThrottleClear();
 
-    sensor_sample_fetch_chan(this->m_lis2mdl, SENSOR_CHAN_MAGN_XYZ);
+    struct sensor_value xyz[3];
+    const int status = this->readXyz(this->m_lis2mdl, SENSOR_CHAN_MAGN_XYZ, xyz);
+    if (status != 0) {
+        this->log_WARNING_HI_MagneticFieldReadFailed(status);
+        return Drv::MagneticField(0.0, 0.0, 0.0, Fw::TimeValue());
+    }
+    this->log_WARNING_HI_MagneticFieldReadFailed_ThrottleClear();
 
-    struct sensor_value x, y, z;
-    sensor_channel_get(this->m_lis2mdl, SENSOR_CHAN_MAGN_X, &x);
-    sensor_channel_get(this->m_lis2mdl, SENSOR_CHAN_MAGN_Y, &y);
-    sensor_channel_get(this->m_lis2mdl, SENSOR_CHAN_MAGN_Z, &z);
-
-    this->applyAxisOrientation(x, y, z);
+    this->applyAxisOrientation(xyz[0], xyz[1], xyz[2]);
 
     Fw::Time t = this->getTime();
     Fw::TimeValue timestamp = Fw::TimeValue(t.getTimeBase(), t.getContext(), t.getSeconds(), t.getUSeconds());
 
-    Drv::MagneticField magnetic_field = Drv::MagneticField(sensor_value_to_double(&x), sensor_value_to_double(&y),
-                                                           sensor_value_to_double(&z), timestamp);
+    Drv::MagneticField magnetic_field = Drv::MagneticField(
+        sensor_value_to_double(&xyz[0]), sensor_value_to_double(&xyz[1]), sensor_value_to_double(&xyz[2]), timestamp);
 
     this->tlmWrite_MagneticField(magnetic_field);
 
@@ -185,6 +189,15 @@ Fw::TimeIntervalValue ImuManager ::magneticFieldSamplingPeriodGet_handler(FwInde
 // ----------------------------------------------------------------------
 //  Private helper methods
 // ----------------------------------------------------------------------
+
+int ImuManager ::readXyz(const struct device* dev, enum sensor_channel channel, struct sensor_value (&xyz)[3]) {
+    // After a failed fetch the driver's cached sample is stale (LIS2MDL) or garbage (LSM6DSO), so it must not be read
+    const int status = sensor_sample_fetch_chan(dev, channel);
+    if (status != 0) {
+        return status;
+    }
+    return sensor_channel_get(dev, channel, xyz);
+}
 
 void ImuManager ::configureSensors(struct sensor_value& magn, struct sensor_value& accel, struct sensor_value& gyro) {
     // Configure the lis2mdl
@@ -317,6 +330,10 @@ bool ImuManager ::sensorValuesEqual(struct sensor_value* sv1, struct sensor_valu
 void ImuManager ::GET_ACCELERATION_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
     Fw::Success condition;
     Drv::Acceleration acceleration = this->accelerationGet_handler(0, condition);
+    if (condition != Fw::Success::SUCCESS) {
+        this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
+        return;
+    }
 
     this->log_ACTIVITY_LO_AccelerationData(acceleration.get_x(), acceleration.get_y(), acceleration.get_z());
 
@@ -326,6 +343,10 @@ void ImuManager ::GET_ACCELERATION_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
 void ImuManager ::GET_ANGULAR_VELOCITY_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
     Fw::Success condition;
     Drv::AngularVelocity angularVelocity = this->angularVelocityGet_handler(0, condition);
+    if (condition != Fw::Success::SUCCESS) {
+        this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
+        return;
+    }
 
     this->log_ACTIVITY_LO_AngularVelocityData(angularVelocity.get_x(), angularVelocity.get_y(),
                                               angularVelocity.get_z());
@@ -336,6 +357,10 @@ void ImuManager ::GET_ANGULAR_VELOCITY_cmdHandler(FwOpcodeType opCode, U32 cmdSe
 void ImuManager ::GET_MAGNETIC_FIELD_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
     Fw::Success condition;
     Drv::MagneticField magneticField = this->magneticFieldGet_handler(0, condition);
+    if (condition != Fw::Success::SUCCESS) {
+        this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
+        return;
+    }
 
     this->log_ACTIVITY_LO_MagneticFieldData(magneticField.get_x(), magneticField.get_y(), magneticField.get_z());
 

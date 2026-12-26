@@ -87,6 +87,11 @@ Fw::Success Drv2605Manager ::start_handler(FwIndexType portNum, I8 driveLevel) {
 }
 
 Fw::Success Drv2605Manager ::stop_handler(FwIndexType portNum) {
+    // An unpowered driver, or one not initialized since power-on, drives nothing, so it is already stopped.
+    // Not loadSwitchReady(): its time comparison is false across a time-base change while the coil still drives.
+    if (this->m_load_switch_state == Fw::On::OFF || !this->isDeviceInitialized()) {
+        return Fw::Success::SUCCESS;
+    }
     return this->start_handler(portNum, 0);
 }
 

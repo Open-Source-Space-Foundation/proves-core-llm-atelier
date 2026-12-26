@@ -21,8 +21,8 @@ StrategySelector ::~StrategySelector() {}
 StrategySelector::Strategy StrategySelector ::fromAngularVelocityMagnitude(double angular_velocity_magnitude_deg_sec) {
     // If below lower deadband threshold, don't detumble
     if (angular_velocity_magnitude_deg_sec < this->m_deadband_lower_threshold) {
-        // Set target rotational threshold to upper deadband
-        this->m_rotation_target = this->m_deadband_upper_threshold;
+        // Hold until the rate rises to the upper deadband threshold
+        this->m_target = Target::UPPER;
 
         // Return decision
         return IDLE;
@@ -35,9 +35,11 @@ StrategySelector::Strategy StrategySelector ::fromAngularVelocityMagnitude(doubl
     }
 
     // If within B-Dot effective range and above target, use B-Dot detumble
-    if (angular_velocity_magnitude_deg_sec >= this->m_rotation_target) {
-        // Set target rotational threshold to lower deadband
-        this->m_rotation_target = this->m_deadband_lower_threshold;
+    const double target_deg_sec =
+        this->m_target == Target::UPPER ? this->m_deadband_upper_threshold : this->m_deadband_lower_threshold;
+    if (angular_velocity_magnitude_deg_sec >= target_deg_sec) {
+        // Detumble until the rate falls below the lower deadband threshold
+        this->m_target = Target::LOWER;
 
         // Return decision
         return BDOT;
@@ -53,11 +55,6 @@ void StrategySelector ::configure(double bdot_max_threshold,
     this->m_bdot_max_threshold = bdot_max_threshold;
     this->m_deadband_upper_threshold = deadband_upper_threshold;
     this->m_deadband_lower_threshold = deadband_lower_threshold;
-
-    // Set rotation target to lower deadband if not already set to either threshold
-    if (this->m_rotation_target != deadband_upper_threshold || this->m_rotation_target != deadband_lower_threshold) {
-        this->m_rotation_target = deadband_lower_threshold;
-    }
 }
 
 }  // namespace Components
