@@ -141,6 +141,11 @@ class ModeManagerTester final : public ModeManagerGTestBase {
     void testCommandLossInLowBatteryKeepsReason();
     void testFailedVoltageReadSkipsLowBatteryCheck();
     void testFailedVoltageReadDoesNotAutoRecover();
+    void testFailedReadsEnterBatteryUnknown();
+    void testGroundExitOverridesDeadSensor();
+    void testBatteryUnknownOverrideSurvivesReboot();
+    void testOldStateFilePaddingSetsNoOverride();
+    void testBatteryUnknownRestoredAfterReboot();
     void testDefaultModeParametersMatchFpp();
     void testEntryAtOrAboveRecoveryFallsBackToDefaults();
     void testZeroDebounceAndCommLossFallBackToDefaults();
@@ -178,7 +183,11 @@ class ModeManagerTester final : public ModeManagerGTestBase {
     void bootFromPersistentState();
 
     //! Seed the state file with a PersistentState record
-    void seedStateFile(U8 mode, U32 safeModeEntryCount, U8 safeModeReason, U8 cleanShutdown);
+    void seedStateFile(U8 mode,
+                       U32 safeModeEntryCount,
+                       U8 safeModeReason,
+                       U8 cleanShutdown,
+                       U8 batteryUnknownOverride = 0);
 
     //! Seed the state file with raw bytes (for truncation/corruption tests)
     void seedRawStateFile(const U8* data, FwSizeType size);

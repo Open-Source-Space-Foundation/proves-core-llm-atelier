@@ -526,31 +526,157 @@ void ModeManagerTester ::testCommandLossInLowBatteryKeepsReason() {
 void ModeManagerTester ::testFailedVoltageReadSkipsLowBatteryCheck() {
     this->setDebounceSeconds(3);
 
-    // A dead sensor reads 0 V with FAILURE: never a low battery
-    this->m_voltage = 0.0;
+    // A failed read breaks a run of low readings: low, low, failed, low, low stays NORMAL
+    this->m_voltage = 6.0;
+    this->tick(2);
+    this->m_voltageValid = Fw::Success::FAILURE;
+    this->tick(1);
+    this->m_voltageValid = Fw::Success::SUCCESS;
+    this->tick(2);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
+    ASSERT_EVENTS_AutoSafeModeEntry_SIZE(0);
+
+    // A third consecutive valid low reading enters LOW_BATTERY; the failure count kept counting
+    this->tick(1);
+    ASSERT_TLM_VoltageReadFailures(5, 1);
+    ASSERT_EVENTS_AutoSafeModeEntry_SIZE(1);
+    ASSERT_EVENTS_AutoSafeModeEntry(0, Components::SafeModeReason::LOW_BATTERY, 6.0f);
+}
+
+void ModeManagerTester ::testFailedReadsEnterBatteryUnknown() {
+    this->setDebounceSeconds(3);
+
+    // Two failed seconds, a good one, two more failed: no run reaches the debounce
+    this->m_voltageValid = Fw::Success::FAILURE;
+    this->tick(2);
+    this->m_voltageValid = Fw::Success::SUCCESS;
+    this->tick(1);
+    this->m_voltageValid = Fw::Success::FAILURE;
+    this->tick(2);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
+    ASSERT_EVENTS_AutoSafeModeEntry_SIZE(0);
+
+    // The third consecutive failure enters safe mode with its own reason and runs the safe-mode sequence
+    this->tick(1);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::SAFE_MODE);
+    ASSERT_EVENTS_AutoSafeModeEntry_SIZE(1);
+    ASSERT_EVENTS_AutoSafeModeEntry(0, Components::SafeModeReason::BATTERY_UNKNOWN, 0.0f);
+    ASSERT_EVENTS_EnteringSafeMode(0, "Battery voltage unreadable");
+    ASSERT_from_runSequence_SIZE(1);
+    ASSERT_TLM_CurrentSafeModeReason(5, Components::SafeModeReason::BATTERY_UNKNOWN);
+
+    // Good reads alone do not end it: the voltage must also clear the recovery threshold for the debounce
+    this->clearHistory();
+    this->m_voltageValid = Fw::Success::SUCCESS;
+    this->m_voltage = 7.5;
+    this->tick(5);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::SAFE_MODE);
+    this->m_voltage = 8.2;
+    this->tick(2);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::SAFE_MODE);
+    this->tick(1);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
+    ASSERT_EVENTS_AutoSafeModeExit_SIZE(1);
+    ASSERT_EVENTS_BatteryUnknownOverride_SIZE(0);
+}
+
+void ModeManagerTester ::testGroundExitOverridesDeadSensor() {
+    this->setDebounceSeconds(3);
+    this->m_voltageValid = Fw::Success::FAILURE;
+    this->tick(3);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::SAFE_MODE);
+
+    // The ground leaves safe mode while the reads still fail: the override starts and is reported
+    this->clearHistory();
+    this->sendCmd_EXIT_SAFE_MODE(0, 0);
+    ASSERT_CMD_RESPONSE(0, ModeManager::OPCODE_EXIT_SAFE_MODE, 0, Fw::CmdResponse::OK);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
+    ASSERT_EVENTS_BatteryUnknownOverride_SIZE(1);
+    ASSERT_EVENTS_BatteryUnknownOverride(0, true);
+    ModeManager::PersistentState state;
+    ASSERT_TRUE(this->readStateFile(state));
+    ASSERT_EQ(state.batteryUnknownOverride, 1);
+
+    // A dead sensor no longer traps the board: many failed seconds stay NORMAL
+    this->tick(30);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
+    ASSERT_EVENTS_AutoSafeModeEntry_SIZE(0);
+    ASSERT_TLM_BatteryUnknownOverride(0, true);
+
+    // A clean reboot keeps the override
+    this->invoke_to_prepareForReboot(0);
+    ASSERT_TRUE(this->readStateFile(state));
+    ASSERT_EQ(state.batteryUnknownOverride, 1);
+    ASSERT_EQ(state.cleanShutdown, 1);
+
+    // The first good read ends the override, so a later run of failures enters safe mode again
+    this->m_voltageValid = Fw::Success::SUCCESS;
+    this->m_voltage = 8.0;
+    this->tick(1);
+    ASSERT_EVENTS_BatteryUnknownOverride_SIZE(2);
+    ASSERT_EVENTS_BatteryUnknownOverride(1, false);
+    this->m_voltageValid = Fw::Success::FAILURE;
+    this->tick(3);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::SAFE_MODE);
+    ASSERT_EVENTS_AutoSafeModeEntry_SIZE(1);
+
+    // Leaving safe mode with good reads sets no override
+    this->clearHistory();
+    this->m_voltageValid = Fw::Success::SUCCESS;
+    this->m_voltage = 7.0;
+    this->tick(1);
+    this->sendCmd_EXIT_SAFE_MODE(0, 0);
+    ASSERT_CMD_RESPONSE(0, ModeManager::OPCODE_EXIT_SAFE_MODE, 0, Fw::CmdResponse::OK);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
+    ASSERT_EVENTS_BatteryUnknownOverride_SIZE(0);
+}
+
+void ModeManagerTester ::testBatteryUnknownOverrideSurvivesReboot() {
+    // The board rebooted cleanly in NORMAL after the ground overrode a dead sensor
+    this->seedStateFile(static_cast<U8>(Components::SystemMode::NORMAL), 1,
+                        static_cast<U8>(Components::SafeModeReason::NONE), 1, 1);
+    this->bootFromPersistentState();
+    this->setDebounceSeconds(3);
+    this->clearHistory();
+
+    // The override was restored, so the still-dead sensor does not send it back to safe mode
     this->m_voltageValid = Fw::Success::FAILURE;
     this->tick(20);
     ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
     ASSERT_EVENTS_AutoSafeModeEntry_SIZE(0);
-    ASSERT_TLM_VoltageReadFailures_SIZE(20);
-    ASSERT_TLM_VoltageReadFailures(19, 20);
 
-    // A failed read breaks a run of low readings: low, low, failed, low, low stays NORMAL
-    this->clearHistory();
-    this->m_voltage = 6.0;
+    // A good read clears it, and the cleared flag is what the next boot reads
     this->m_voltageValid = Fw::Success::SUCCESS;
-    this->tick(2);
+    this->m_voltage = 8.0;
+    this->tick(1);
+    ASSERT_EVENTS_BatteryUnknownOverride(0, false);
+    ModeManager::PersistentState state;
+    ASSERT_TRUE(this->readStateFile(state));
+    ASSERT_EQ(state.batteryUnknownOverride, 0);
+}
+
+void ModeManagerTester ::testOldStateFilePaddingSetsNoOverride() {
+    // Older firmware left the override byte as uninitialized padding
+    this->seedStateFile(static_cast<U8>(Components::SystemMode::NORMAL), 1,
+                        static_cast<U8>(Components::SafeModeReason::NONE), 1, 0xA5);
+    this->bootFromPersistentState();
+    this->setDebounceSeconds(3);
     this->m_voltageValid = Fw::Success::FAILURE;
-    this->tick(1);
-    this->m_voltageValid = Fw::Success::SUCCESS;
-    this->tick(2);
-    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
-
-    // A third consecutive valid low reading enters safe mode; the failure count kept counting
-    this->tick(1);
-    ASSERT_TLM_VoltageReadFailures(5, 21);
-    ASSERT_EVENTS_AutoSafeModeEntry_SIZE(1);
+    this->tick(3);
     ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::SAFE_MODE);
+}
+
+void ModeManagerTester ::testBatteryUnknownRestoredAfterReboot() {
+    // The board lost power in BATTERY_UNKNOWN safe mode; it comes back there and still recovers on its own
+    this->seedStateFile(static_cast<U8>(Components::SystemMode::SAFE_MODE), 1,
+                        static_cast<U8>(Components::SafeModeReason::BATTERY_UNKNOWN), 1, 0);
+    this->bootFromPersistentState();
+    this->setDebounceSeconds(3);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::SAFE_MODE);
+    this->m_voltageValid = Fw::Success::SUCCESS;
+    this->m_voltage = 8.2;
+    this->tick(3);
+    ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
 }
 
 void ModeManagerTester ::testFailedVoltageReadDoesNotAutoRecover() {
@@ -818,15 +944,15 @@ void ModeManagerTester ::testRestoreCorruptModeValue() {
 }
 
 void ModeManagerTester ::testRestoreCorruptReasonValue() {
-    // A valid SAFE_MODE record whose reason byte (7) is not a SafeModeReason
-    this->seedStateFile(static_cast<U8>(Components::SystemMode::SAFE_MODE), 9, 7, 0);
+    // A valid SAFE_MODE record whose reason byte (8) is not a SafeModeReason
+    this->seedStateFile(static_cast<U8>(Components::SystemMode::SAFE_MODE), 9, 8, 0);
     this->bootFromPersistentState();
 
     // Defined behavior: load-corrupt-reason warning carrying the bad byte, then
     // defaults, instead of asserting on the enum assignment every boot (#547)
     ASSERT_EVENTS_SIZE(1);
     ASSERT_EVENTS_StatePersistenceFailure_SIZE(1);
-    ASSERT_EVENTS_StatePersistenceFailure(0, "load-corrupt-reason", 7);
+    ASSERT_EVENTS_StatePersistenceFailure(0, "load-corrupt-reason", 8);
     ASSERT_EQ(this->invoke_to_getMode(0), Components::SystemMode::NORMAL);
     ASSERT_from_loadSwitchTurnOn_SIZE(6);
     ASSERT_from_loadSwitchTurnOff_SIZE(0);
@@ -869,8 +995,13 @@ void ModeManagerTester ::bootFromPersistentState() {
     this->component.loadParameters();
 }
 
-void ModeManagerTester ::seedStateFile(U8 mode, U32 safeModeEntryCount, U8 safeModeReason, U8 cleanShutdown) {
-    ModeManager::PersistentState state;
+void ModeManagerTester ::seedStateFile(U8 mode,
+                                       U32 safeModeEntryCount,
+                                       U8 safeModeReason,
+                                       U8 cleanShutdown,
+                                       U8 batteryUnknownOverride) {
+    ModeManager::PersistentState state = {};
+    state.batteryUnknownOverride = batteryUnknownOverride;
     state.mode = mode;
     state.safeModeEntryCount = safeModeEntryCount;
     state.safeModeReason = safeModeReason;

@@ -19,11 +19,13 @@ The ModeManager component manages system operational modes and orchestrates tran
 | MM0007 | The ModeManager shall persist mode state to non-volatile storage and restore on initialization | Integration Testing |
 | MM0008 | The ModeManager shall detect unintended reboots and enter safe mode with reason SYSTEM_FAULT | Integration Testing |
 | MM0009 | The ModeManager shall automatically enter safe mode when voltage drops below configurable threshold | Integration Testing |
-| MM0010 | The ModeManager shall automatically exit safe mode (LOW_BATTERY only) when voltage recovers above configurable threshold | Integration Testing |
+| MM0010 | The ModeManager shall automatically exit safe mode (LOW_BATTERY or BATTERY_UNKNOWN only) when voltage recovers above configurable threshold | Integration Testing |
 | MM0011 | The ModeManager shall stop the watchdog if no authenticated packet is received within COMM_LOSS_TIME of boot or of the last packet, and enter safe mode with reason COMMAND_LOSS when it is in NORMAL mode. In SAFE_MODE it keeps the existing reason | Unit Testing, Integration Testing |
 | MM0012 | The ModeManager shall skip the low-battery entry and recovery checks on a tick whose voltage read failed, and count those ticks in VoltageReadFailures telemetry | Unit Testing |
 | MM0013 | The ModeManager shall use the default value of a mode parameter group when SafeModeRecoveryVoltage is not above SafeModeEntryVoltage, SafeModeDebounceSeconds is 0, or COMM_LOSS_TIME is under 1 s, and report it | Unit Testing |
 | MM0014 | The ModeManager shall run mode transitions one at a time: every handler that reads or changes the mode holds the component lock | Inspection |
+| MM0015 | The ModeManager shall enter safe mode with reason BATTERY_UNKNOWN from NORMAL when the voltage read fails on SafeModeDebounceSeconds consecutive ticks | Unit Testing, Integration Testing |
+| MM0016 | The ModeManager shall not re-enter BATTERY_UNKNOWN safe mode after an EXIT_SAFE_MODE sent while reads fail, until a read succeeds; this override persists across reboots | Unit Testing (reboot), Integration Testing (override) |
 
 ## Class Diagram
 
@@ -60,6 +62,7 @@ classDiagram
         EXTERNAL_REQUEST = 4
         LORA = 5
         COMMAND_LOSS = 6
+        BATTERY_UNKNOWN = 7
     }
     ModeManager --> SystemMode
     ModeManager --> SafeModeReason
@@ -115,8 +118,9 @@ Parameters can be modified at runtime via `PRM_SET` commands. Each tick checks t
 |---|---|---|
 | EnteringSafeMode | WARNING_HI | Entering safe mode with reason string |
 | ExitingSafeMode | ACTIVITY_HI | Manually exiting safe mode |
-| AutoSafeModeEntry | WARNING_HI | Auto-entry due to low voltage |
+| AutoSafeModeEntry | WARNING_HI | Auto-entry due to low or unreadable voltage |
 | AutoSafeModeExit | ACTIVITY_HI | Auto-exit due to voltage recovery |
+| BatteryUnknownOverride | WARNING_LO | The ground overrode a dead battery sensor (true), or a read succeeded and ended the override (false) |
 | UnintendedRebootDetected | WARNING_HI | Unintended reboot detected on startup |
 | ManualSafeModeEntry | ACTIVITY_HI | Safe mode commanded via FORCE_SAFE_MODE |
 | ExternalFaultDetected | WARNING_HI | External component triggered safe mode |
@@ -134,6 +138,7 @@ Parameters can be modified at runtime via `PRM_SET` commands. Each tick checks t
 | SafeModeEntryCount | U32 | Times safe mode entered (persists across reboots) |
 | CurrentSafeModeReason | SafeModeReason | Current reason (NONE if not in safe mode) |
 | VoltageReadFailures | U32 | Ticks since boot whose voltage read failed (low-battery checks skipped on those ticks) |
+| BatteryUnknownOverride | bool | True while failed reads are ignored after a ground EXIT_SAFE_MODE |
 
 ## State Persistence
 
@@ -142,6 +147,7 @@ State is persisted to `/mode_state.bin`:
 - Safe mode entry count (U32)
 - Safe mode reason (U8)
 - Clean shutdown flag (U8)
+- Battery-unknown override (U8), in what was the struct's tail padding, so older files still load
 
 On load, a file whose mode is not a valid `SystemMode` or whose reason is not a valid `SafeModeReason` (e.g. a torn write) is treated as corrupt: `StatePersistenceFailure` is emitted with `"load-corrupt"` and the mode byte, or `"load-corrupt-reason"` and the reason byte, and defaults (NORMAL, count 0, reason NONE) are used instead of asserting.
 
@@ -150,6 +156,7 @@ On load, a file whose mode is not a valid `SystemMode` or whose reason is not a 
 | Reason | Trigger | Auto-Recovery |
 |---|---|---|
 | LOW_BATTERY | Voltage below threshold | Yes (when voltage recovers) |
+| BATTERY_UNKNOWN | Voltage read failed for the debounce period | Yes (when reads succeed and voltage recovers) |
 | SYSTEM_FAULT | Unintended reboot detected | No |
 | GROUND_COMMAND | FORCE_SAFE_MODE command | No |
 | EXTERNAL_REQUEST | forceSafeMode port call with reason NONE | No |
@@ -224,7 +231,8 @@ sequenceDiagram
 
 - **Hysteresis**: Entry threshold (6.7V) < Recovery threshold (8.0V) prevents oscillation
 - **Debounce**: Configurable consecutive samples prevent spurious transitions
-- **Reason tracking**: Only LOW_BATTERY allows auto-recovery; other reasons require manual EXIT_SAFE_MODE
+- **Reason tracking**: Only LOW_BATTERY and BATTERY_UNKNOWN allow auto-recovery; other reasons require manual EXIT_SAFE_MODE
+- **Unknown battery**: A board that cannot read its battery cannot rule out a draining bus, so it sheds load. If the sensor is dead rather than the battery, the ground sends EXIT_SAFE_MODE while reads still fail. That sets a persisted override, so the board stays in NORMAL across reboots until the first good read clears it
 - **Mode query**: Both pull (getMode) and push (modeChanged) patterns supported
 - **Command loss ownership**: ProvesRouter signals `packetRouted` on each routed packet; ModeManager owns the timer and the mode transition, keeping routing and mode management as separate concerns
 - **Command loss thread safety**: `m_commandLossStartTime` is protected by `m_commandLossMutex` since `packetRouted_handler` (called from the radio thread) and `run_handler` (called from the rate group thread) may run concurrently

@@ -21,21 +21,24 @@ SafeModeReason Test Coverage:
 | EXTERNAL_REQUEST | 4     | N/A                     | ❌ Internal port only           |
 | LORA             | 5     | N/A                     | ❌ Internal port only           |
 | COMMAND_LOSS     | 6     | test_safe_09            | ✅ Automated (slow, reboot)     |
+| BATTERY_UNKNOWN  | 7     | test_safe_16            | ✅ Automated (native_sim only)  |
 
 Note: EXTERNAL_REQUEST is triggered via forceSafeMode port (used by other components).
       LORA is triggered by LoRa driver when communication timeout/fault occurs.
       These cannot be tested via ground commands in integration tests.
 
-Total: 13 tests (9 automated, 4 manual). test_safe_12 and 13 drive LOW_BATTERY from the live INA219
+Total: 16 tests (12 automated, 4 manual). test_safe_12 and 13 drive LOW_BATTERY from the live INA219
 reading by moving the thresholds around it, so they need no voltage control.
 test_safe_15 checks that EXIT_SAFE_MODE powers the faces and not the payloads.
+test_safe_16 fails the INA219 reads on native_sim to drive BATTERY_UNKNOWN and the ground override.
 
-SafeModeReason enum values: NONE=0, LOW_BATTERY=1, SYSTEM_FAULT=2, GROUND_COMMAND=3, EXTERNAL_REQUEST=4, LORA=5, COMMAND_LOSS=6
+SafeModeReason enum values: NONE=0, LOW_BATTERY=1, SYSTEM_FAULT=2, GROUND_COMMAND=3, EXTERNAL_REQUEST=4, LORA=5, COMMAND_LOSS=6, BATTERY_UNKNOWN=7
 Mode enum values: SAFE_MODE=1, NORMAL=2
 """
 
 import json
 import logging
+import os
 import time
 import warnings
 from datetime import datetime, timezone
@@ -986,3 +989,62 @@ def test_safe_14_invalid_mode_parameters_fall_back_to_defaults(
     finally:
         _start_watchdog(fprime_test_api)
         _set_param(fprime_test_api, "COMM_LOSS_TIME", _PARAM_DEFAULTS["COMM_LOSS_TIME"])
+
+
+# The native_sim sensor files sit next to the flight clock file (sim/README.md, "Script the sensors").
+_flight_clock_file = os.environ.get("PROVES_FLIGHT_CLOCK_FILE")
+SIM_RUN_DIR = os.path.dirname(_flight_clock_file) if _flight_clock_file else None
+
+
+def _write_sim_sensor(name: str, line: str):
+    """Replace a native_sim sensor file atomically, so the sim never reads half a line."""
+    staging = os.path.join(SIM_RUN_DIR, f".{name}")
+    with open(staging, "w", encoding="utf-8") as f:
+        f.write(f"{line}\n")
+    os.replace(staging, os.path.join(SIM_RUN_DIR, name))
+
+
+@pytest.mark.skipif(
+    SIM_RUN_DIR is None, reason="Needs native_sim to fail the INA219 reads"
+)
+def test_safe_16_unreadable_battery_enters_safe_mode(
+    fprime_test_api: IntegrationTestAPI, start_gds, restore_mode_parameters
+):
+    """
+    Failed battery reads put the board in BATTERY_UNKNOWN safe mode after the debounce. A ground
+    EXIT_SAFE_MODE overrides the dead sensor so it stays NORMAL, and a good read ends the override.
+    """
+    _set_param(fprime_test_api, "SafeModeDebounceSeconds", "2")
+    sensor = "ina219_sys.txt"
+    try:
+        fprime_test_api.clear_histories()
+        _write_sim_sensor(sensor, "fetch-error")
+        entry = fprime_test_api.assert_event(
+            f"{component}.AutoSafeModeEntry", timeout=15
+        )
+        assert str(entry.args[0].val) == "BATTERY_UNKNOWN"
+        assert get_current_mode(fprime_test_api) == MODE_SAFE_MODE
+
+        proves_send_and_assert_command(fprime_test_api, f"{component}.EXIT_SAFE_MODE")
+        override = fprime_test_api.assert_event(
+            f"{component}.BatteryUnknownOverride", start=0, timeout=5
+        )
+        assert override.args[0].val is True
+        fprime_test_api.clear_histories()
+        time.sleep(SAFE_MODE_DEBOUNCE_SECONDS)
+        fprime_test_api.assert_event_count(0, f"{component}.AutoSafeModeEntry")
+        assert get_current_mode(fprime_test_api) == MODE_NORMAL
+
+        fprime_test_api.clear_histories()
+        os.remove(os.path.join(SIM_RUN_DIR, sensor))
+        cleared = fprime_test_api.assert_event(
+            f"{component}.BatteryUnknownOverride", timeout=5
+        )
+        assert cleared.args[0].val is False
+    finally:
+        if os.path.exists(os.path.join(SIM_RUN_DIR, sensor)):
+            os.remove(os.path.join(SIM_RUN_DIR, sensor))
+        if get_current_mode(fprime_test_api) == MODE_SAFE_MODE:
+            proves_send_and_assert_command(
+                fprime_test_api, f"{component}.EXIT_SAFE_MODE"
+            )

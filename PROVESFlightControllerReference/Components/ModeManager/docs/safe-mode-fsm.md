@@ -38,12 +38,15 @@ stateDiagram-v2
         VoltageMonitoring --> LowVoltageDebounce: Voltage < 6.7V<br/>(Increment counter)
         LowVoltageDebounce --> VoltageMonitoring: Voltage OK<br/>(Reset counter)
         LowVoltageDebounce --> [*]: Counter >= 10s<br/>(Trigger Safe Mode)
+        VoltageMonitoring --> ReadFailDebounce: Read failed, no override<br/>(Increment counter)
+        ReadFailDebounce --> VoltageMonitoring: Read succeeded<br/>(Reset counter)
+        ReadFailDebounce --> [*]: Counter >= 10s<br/>(Trigger BATTERY_UNKNOWN)
     }
 
     state SAFE_MODE {
         [*] --> ReasonCheck
-        ReasonCheck --> LOW_BATTERY_Mode: Reason = LOW_BATTERY
-        ReasonCheck --> MANUAL_EXIT_Mode: Reason != LOW_BATTERY
+        ReasonCheck --> LOW_BATTERY_Mode: Reason = LOW_BATTERY or BATTERY_UNKNOWN
+        ReasonCheck --> MANUAL_EXIT_Mode: Reason is any other
 
         LOW_BATTERY_Mode --> RecoveryMonitoring
         RecoveryMonitoring --> RecoveryMonitoring: Voltage < 8.0V<br/>(Reset counter)
@@ -65,6 +68,7 @@ The ModeManager can enter SAFE_MODE from NORMAL mode through multiple triggers, 
 | Trigger | SafeModeReason | Description | Debounce |
 |---------|----------------|-------------|----------|
 | **Auto: Low Voltage** | `LOW_BATTERY` (1) | Voltage drops below `SafeModeEntryVoltage` parameter (default: 6.7V) | 10 seconds (configurable) |
+| **Auto: Battery Unknown** | `BATTERY_UNKNOWN` (7) | Voltage read fails on every tick (I2C fault), unless the ground override is set | 10 seconds (configurable) |
 | **Command: FORCE_SAFE_MODE** | `GROUND_COMMAND` (3) | Ground operator issues FORCE_SAFE_MODE command | Immediate |
 | **Port: forceSafeMode** | `EXTERNAL_REQUEST` (4) or custom | External component calls forceSafeMode port (e.g., watchdog timeout) | Immediate |
 | **Auto: Unintended Reboot** | `SYSTEM_FAULT` (2) | System boots with cleanShutdown flag = 0 in NORMAL mode | At boot only |
@@ -78,7 +82,7 @@ When entering SAFE_MODE, the ModeManager:
 4. Sets `m_safeModeReason` to the trigger reason
 5. Emits one or more events:
    - `EnteringSafeMode(reason: string)` - Severity: WARNING_HI (always emitted with reason string)
-   - `AutoSafeModeEntry(reason: SafeModeReason, voltage: F32)` - Severity: WARNING_HI (for LOW_BATTERY trigger)
+   - `AutoSafeModeEntry(reason: SafeModeReason, voltage: F32)` - Severity: WARNING_HI (for LOW_BATTERY and BATTERY_UNKNOWN triggers)
    - `UnintendedRebootDetected()` - Severity: WARNING_HI (for SYSTEM_FAULT at boot)
    - `ManualSafeModeEntry()` - Severity: ACTIVITY_HI (for FORCE_SAFE_MODE command)
    - `ExternalFaultDetected()` - Severity: WARNING_HI (for forceSafeMode port call)
@@ -93,7 +97,7 @@ Exit from SAFE_MODE depends on the `SafeModeReason`:
 
 | Exit Method | Conditions | Applicable Reasons |
 |-------------|------------|-------------------|
-| **Auto-Recovery** | Voltage > `SafeModeRecoveryVoltage` (default: 8.0V) for 10+ seconds | `LOW_BATTERY` only |
+| **Auto-Recovery** | Voltage > `SafeModeRecoveryVoltage` (default: 8.0V) for 10+ seconds | `LOW_BATTERY` and `BATTERY_UNKNOWN` |
 | **Manual Command** | Ground operator issues EXIT_SAFE_MODE command | All reasons |
 
 #### Exit Actions
@@ -102,7 +106,7 @@ When exiting SAFE_MODE, the ModeManager:
 2. Clears `m_safeModeReason = NONE`
 3. Emits exit event:
    - `ExitingSafeMode()` - Severity: ACTIVITY_HI (manual EXIT_SAFE_MODE command)
-   - `AutoSafeModeExit(voltage: F32)` - Severity: ACTIVITY_HI (auto-recovery for LOW_BATTERY)
+   - `AutoSafeModeExit(voltage: F32)` - Severity: ACTIVITY_HI (auto-recovery for LOW_BATTERY or BATTERY_UNKNOWN)
 4. Turns ON face load switches (0-5) via `loadSwitchTurnOn` ports
    - **Note**: Payload switches (6-7) remain OFF, requiring separate commands
 5. Notifies other components via `modeChanged` port with NORMAL value
@@ -135,9 +139,9 @@ On system initialization, the ModeManager:
 
 ### SAFE_MODE Mode
 - `m_mode = SAFE_MODE (1)`
-- `m_safeModeReason` = {`LOW_BATTERY`, `SYSTEM_FAULT`, `GROUND_COMMAND`, `EXTERNAL_REQUEST`, `LORA`}
+- `m_safeModeReason` = {`LOW_BATTERY`, `SYSTEM_FAULT`, `GROUND_COMMAND`, `EXTERNAL_REQUEST`, `LORA`, `COMMAND_LOSS`, `BATTERY_UNKNOWN`}
 - All 8 load switches are OFF
-- Voltage recovery monitoring active only if `reason = LOW_BATTERY`
+- Voltage recovery monitoring active only if `reason` is `LOW_BATTERY` or `BATTERY_UNKNOWN`
 - Recovery counter (`m_recoveryVoltageCounter`) tracks consecutive recovery readings (if LOW_BATTERY)
 - Low voltage counter (`m_safeModeVoltageCounter`) is reset to 0
 
@@ -162,7 +166,7 @@ NORMAL → SAFE_MODE (Low Voltage):
   - Transition occurs when counter >= 10
 
 SAFE_MODE → NORMAL (Auto-Recovery):
-  - Counter increments each second voltage > 8.0V AND reason = LOW_BATTERY
+  - Counter increments each second voltage > 8.0V AND reason is LOW_BATTERY or BATTERY_UNKNOWN
   - Counter resets to 0 if voltage <= 8.0V
   - Transition occurs when counter >= 10
 ```
@@ -171,15 +175,26 @@ SAFE_MODE → NORMAL (Auto-Recovery):
 
 ## Reason-Based Recovery Rules
 
-Only `LOW_BATTERY` reason allows automatic recovery. Other reasons require manual intervention:
+Only the `LOW_BATTERY` and `BATTERY_UNKNOWN` reasons allow automatic recovery. Other reasons require manual intervention:
 
 | Reason | Auto-Recovery | Rationale |
 |--------|---------------|-----------|
 | `LOW_BATTERY` | ✅ Yes | Condition is measurable and reversible; safe to auto-recover when voltage stabilizes |
+| `BATTERY_UNKNOWN` | ✅ Yes | Once reads succeed, the battery is measurable again and recovers like LOW_BATTERY. While BATTERY_UNKNOWN, a good read below the entry voltage keeps this reason rather than switching to LOW_BATTERY |
 | `SYSTEM_FAULT` | ❌ No | Unintended reboot indicates unknown system issue; requires ground investigation |
 | `GROUND_COMMAND` | ❌ No | Operator explicitly commanded safe mode; requires operator approval to exit |
 | `EXTERNAL_REQUEST` | ❌ No | Another component detected a fault; requires component-specific recovery |
 | `LORA` | ❌ No | Communication fault may indicate antenna deployment issue or ground station unavailability |
+
+### Ground override of a dead battery sensor
+
+If the battery sensor fails but the battery is healthy, BATTERY_UNKNOWN would hold the board in safe mode. The ground clears this by sending EXIT_SAFE_MODE while reads still fail:
+
+- The override starts on any EXIT_SAFE_MODE sent while the latest read failed, whatever the safe-mode reason. Operators must treat that command as turning battery protection off.
+- The board stays in NORMAL and does not re-enter BATTERY_UNKNOWN. `BatteryUnknownOverride` telemetry reads true and the `BatteryUnknownOverride(true)` event is logged.
+- The override is saved in `/mode_state.bin` and survives reboots.
+- The first good read ends it (`BatteryUnknownOverride(false)`). Low-battery protection then works as before, and a later run of failures enters BATTERY_UNKNOWN again.
+- Rolling back to firmware older than BATTERY_UNKNOWN while the state file holds reason 7 makes that firmware treat the file as corrupt and boot NORMAL with defaults.
 
 ## Telemetry Channels
 
@@ -240,7 +255,7 @@ The Safe Mode FSM is validated through integration tests in `safe_mode_test.py`:
 3. **Voltage Hysteresis**: Prevents mode oscillation under marginal battery conditions
 4. **Debouncing**: Filters out transient faults and sensor noise
 5. **State Persistence**: Allows unintended reboot detection and mode restoration across power cycles
-6. **Selective Auto-Recovery**: Only measurable/reversible conditions (LOW_BATTERY) auto-recover; others require human decision
+6. **Selective Auto-Recovery**: Only measurable/reversible conditions (LOW_BATTERY, BATTERY_UNKNOWN) auto-recover; others require human decision
 7. **Load Switch Control**: Minimizes power consumption in SAFE_MODE while preserving critical functions
 
 ## References
