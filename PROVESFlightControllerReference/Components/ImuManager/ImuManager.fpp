@@ -48,20 +48,23 @@ module Components {
 
         ### Ports ###
 
+        # The sensor ports and commands are guarded: detumble reads at 50 Hz, run at 1 Hz and the
+        # commands on the dispatcher thread, and a Zephyr sample fetch and its channel reads must not interleave.
+
         @ Port to trigger periodic data fetching and telemetry updating
-        sync input port run: Svc.Sched
+        guarded input port run: Svc.Sched
 
         @ Port to read the current acceleration in m/s^2.
-        sync input port accelerationGet: AccelerationGet
+        guarded input port accelerationGet: AccelerationGet
 
         @ Port to read the current angular velocity in rad/s.
-        sync input port angularVelocityGet: AngularVelocityGet
+        guarded input port angularVelocityGet: AngularVelocityGet
 
         @ Port to read the current angular velocity magnitude.
-        sync input port angularVelocityMagnitudeGet: AngularVelocityMagnitudeGet
+        guarded input port angularVelocityMagnitudeGet: AngularVelocityMagnitudeGet
 
         @ Port to read the current magnetic field in gauss.
-        sync input port magneticFieldGet: MagneticFieldGet
+        guarded input port magneticFieldGet: MagneticFieldGet
 
         @ Port to get the time between magnetic field reads
         sync input port magneticFieldSamplingPeriodGet: SamplingPeriodGet
@@ -135,16 +138,25 @@ module Components {
         @ Event to report magnetic field data
         event MagneticFieldData(x: F64, y: F64, z: F64) severity activity low format "Magnetic Field: x={} gauss, y={} gauss, z={} gauss"
 
+        @ Event for reporting a failed LSM6DSO accelerometer read
+        event AccelerationReadFailed(status: I32) severity warning high format "LSM6DSO acceleration read failed: {}" throttle 5
+
+        @ Event for reporting a failed LSM6DSO gyroscope read
+        event AngularVelocityReadFailed(status: I32) severity warning high format "LSM6DSO angular velocity read failed: {}" throttle 5
+
+        @ Event for reporting a failed LIS2MDL magnetometer read
+        event MagneticFieldReadFailed(status: I32) severity warning high format "LIS2MDL magnetic field read failed: {}" throttle 5
+
         ### Commands ###
 
         @ Command to get the current acceleration
-        sync command GET_ACCELERATION()
+        guarded command GET_ACCELERATION()
 
         @ Command to get the current angular velocity
-        sync command GET_ANGULAR_VELOCITY()
+        guarded command GET_ANGULAR_VELOCITY()
 
         @ Command to get the current magnetic field
-        sync command GET_MAGNETIC_FIELD()
+        guarded command GET_MAGNETIC_FIELD()
 
         ###############################################################################
         # Standard AC Ports: Required for Channels, Events, Commands, and Parameters  #

@@ -11,6 +11,10 @@ The IMU Manager (Inertial Measurement Unit) component provides sensor data relat
 
 The IMU Manager component is designed to be scheduled periodically to trigger collection of sensor data and telemetering. It operates as a passive component that responds to scheduler calls.
 
+DetumbleManager reads the sensors at 50 Hz, `run` reads them at 1 Hz and the `GET_*` commands run on the command dispatcher thread. The sensor ports and commands are guarded, so one Zephyr sample fetch and its channel reads finish before another starts.
+
+A read whose fetch or channel read fails returns `FAILURE`, emits a `*ReadFailed` event with the Zephyr error, and leaves the telemetry at the last good sample. After a failed fetch the driver's cached sample is not valid: the LIS2MDL driver keeps its previous sample and the LSM6DSO driver fills it with garbage. The component never reads it.
+
 ### Typical Usage
 
 1. The component is instantiated and initialized during system startup.
@@ -19,7 +23,7 @@ The IMU Manager component is designed to be scheduled periodically to trigger co
 4. On each run call, the component:
    - Fetches sensor data from the sensors.
    - Applies axis orientation corrections.
-   - Outputs telemetry for acceleration, angular velocity, and magnetic field.
+   - Outputs telemetry for acceleration, angular velocity, and magnetic field that read successfully.
 
 ## Class Diagram
 
@@ -38,6 +42,7 @@ classDiagram
             - angularVelocityGet_handler(FwIndexType portNum, Fw::Success& condition): Drv::AngularVelocity
             - magneticFieldGet_handler(FwIndexType portNum, Fw::Success& condition): Drv::MagneticField
             - magneticFieldSamplingPeriodGet_handler(FwIndexType portNum, Fw::Success& condition): Fw::TimeIntervalValue
+            - readXyz(dev: const device*, channel: sensor_channel, xyz: sensor_value[3]): int
             - configureSensors(magn: sensor_value&, accel: sensor_value&, gyro: sensor_value&): void
             - applyAxisOrientation(x: sensor_value&, y: sensor_value&, z: sensor_value&): void
             - getAccelerometerSamplingFrequency(): sensor_value
@@ -59,10 +64,11 @@ classDiagram
 
 | Name                        | Type        | Description                                                |
 | --------------------------- | ----------- | ---------------------------------------------------------- |
-| run                         | sync input  | Scheduler port that triggers sensor data collection        |
-| accelerationGet             | sync input  | Port to read the current acceleration                      |
-| angularVelocityGet          | sync input  | Port to read the current angular velocity                  |
-| magneticFieldGet            | sync input  | Port to read the current magnetic field                    |
+| run                         | guarded input | Scheduler port that triggers sensor data collection        |
+| accelerationGet             | guarded input | Port to read the current acceleration                      |
+| angularVelocityGet          | guarded input | Port to read the current angular velocity                  |
+| angularVelocityMagnitudeGet | guarded input | Port to read the current angular velocity magnitude     |
+| magneticFieldGet            | guarded input | Port to read the current magnetic field                    |
 | magneticFieldSamplingPeriodGet | sync input | Port to get the time between magnetic field reads       |
 | acceleration                | output      | Port for sending accelerationGet calls to the LSM6DSO Driver |
 | angularVelocity             | output      | Port for sending angularVelocityGet calls to the LSM6DSO Driver |
@@ -109,6 +115,9 @@ classDiagram
 | MagnetometerSamplingFrequencyNotConfigured  | WARNING_HIGH  | LIS2MDL magnetometer sampling frequency not configured |
 | MagnetometerSamplingFrequencyGetFailed      | WARNING_LOW   | Failed to retrieve LIS2MDL magnetometer sampling frequency |
 | MagnetometerSamplingFrequencyZeroHz         | WARNING_LOW   | LIS2MDL magnetometer sampling frequency is set to 0 Hz |
+| AccelerationReadFailed                      | WARNING_HIGH  | LSM6DSO acceleration fetch or read failed, with the Zephyr error |
+| AngularVelocityReadFailed                   | WARNING_HIGH  | LSM6DSO angular velocity fetch or read failed, with the Zephyr error |
+| MagneticFieldReadFailed                     | WARNING_HIGH  | LIS2MDL magnetic field fetch or read failed, with the Zephyr error |
 
 ## Requirements
 
@@ -116,6 +125,7 @@ classDiagram
 | ---------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
 | Sensor Data Collection | The component shall trigger data collection from both LSM6DSO and LIS2MDL sensors when run is called | Verify telemetry output updates on run call            |
 | Periodic Operation     | The component shall operate as a scheduled component responding to scheduler calls                   | Verify component responds correctly to scheduler input |
+| Read Failure           | The component shall report a failed sensor fetch or read as FAILURE with an event, and shall not report the previous sample as new | `imu_manager_test.py` test_04 on native_sim |
 | Configuration          | The component shall allow configuration of sampling frequencies and axis orientation via parameters  | Verify parameters affect sensor configuration and data |
 
 ## Change Log
@@ -125,3 +135,4 @@ classDiagram
 | 2025-9-9  | Initial IMU Manager component                                         |
 | 2025-9-18 | Extracted Zephyr calls to discrete LIS2MDL Manager and LSM6DSO Driver |
 | 2025-12-12| Added configuration parameters for sampling rates and axis orientation; moved responsibilities from LIS2MDL Manager and LIS2MDL Manager components into the IMU Manager |
+| 2026-12-24| Read failures return FAILURE with a `*ReadFailed` event; sensor ports and commands guarded against concurrent reads |
