@@ -367,6 +367,7 @@ void RtcManager ::ALARM_LIST_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
         // indicates hardware error
         this->log_WARNING_HI_AlarmHardwareError(0, rc);
         this->cmdResponse_out(opCode, cmdSeq, Fw::CmdResponse::EXECUTION_ERROR);
+        return;
     }
 
     // check the current mask to see if an alarm is active
