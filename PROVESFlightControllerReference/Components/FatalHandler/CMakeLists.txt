@@ -5,6 +5,7 @@ if(FPRIME_PLATFORM STREQUAL "Zephyr")
             "${CMAKE_CURRENT_LIST_DIR}/FatalHandler.fpp"
         SOURCES
             "${CMAKE_CURRENT_LIST_DIR}/FatalHandler.cpp"
+            "${CMAKE_CURRENT_LIST_DIR}/FaultLoopCounter.cpp"
         DEPENDS
             Os
             Fw_Logger

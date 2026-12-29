@@ -88,6 +88,14 @@ target_include_directories(power_monitor_power_integrator PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/../../..
 )
 
+# FatalHandler FaultLoopCounter
+add_library(fatal_handler_fault_loop_counter STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../PROVESFlightControllerReference/Components/FatalHandler/FaultLoopCounter.cpp
+)
+target_include_directories(fatal_handler_fault_loop_counter PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../..
+)
+
 # Find PSA provider (we use libmbedcrypto) and ensure PSA headers exist
 find_path(PSA_CRYPTO_H psa/crypto.h PATHS /opt/homebrew/include /usr/local/include /usr/include)
 find_library(MBEDCRYPTO_LIB mbedcrypto PATHS /opt/homebrew/lib /usr/local/lib /usr/lib)
@@ -123,6 +131,7 @@ foreach(test_src ${TEST_SOURCES})
         rtc_manager_time_discipline
         proves_router_bypasser
         power_monitor_power_integrator
+        fatal_handler_fault_loop_counter
     )
 
     add_test(NAME ${test_name} COMMAND ${test_name})

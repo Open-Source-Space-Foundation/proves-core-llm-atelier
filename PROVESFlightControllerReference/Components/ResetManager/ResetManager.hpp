@@ -24,6 +24,9 @@ class ResetManager final : public ResetManagerComponentBase {
     //! Destroy ResetManager object
     ~ResetManager();
 
+    //! Clear FatalHandler's quick-fault counter right before the JP6-open COLD_RESET fallback MCU reboot
+    void clearQuickFaultsForFallback();
+
   private:
     // ----------------------------------------------------------------------
     // Handler implementations for typed input ports
@@ -79,8 +82,11 @@ class ResetManager final : public ResetManagerComponentBase {
     //! Handler for warm reset
     void handleWarmReset();
 
-    //! Signal every connected prepareForReboot port so components can persist state before the reboot
+    //! Signal ModeManager (clean shutdown) and every connected deframer (replay counter flush)
     void notifyPrepareForReboot();
+
+    //! Signal every connected TcSecurityDeframer to persist its anti-replay counter
+    void persistReplayCounters();
 };
 
 }  // namespace Components

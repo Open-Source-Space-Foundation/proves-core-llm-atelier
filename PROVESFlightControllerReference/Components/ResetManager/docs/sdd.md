@@ -21,15 +21,15 @@ The ResetManager component can be triggered in two ways:
    - **Via Port**: Another component calls the `coldReset` or `warmReset` port
 3. The component:
    - Logs the appropriate event (`INITIATE_COLD_RESET` or `INITIATE_WARM_RESET`)
-   - Signals `prepareForReboot`, so the next boot is a clean one (no SYSTEM_FAULT safe mode)
-   - **Warm**: calls `sys_reboot(SYS_REBOOT_WARM)`, which resets the MCU at once. The command response is not received.
-   - **Cold**: stops feeding the external watchdog (`stopWatchdog`), which power-cycles the whole board, peripherals included, about 44 s later. With JP6 open there is no external watchdog, so a 60 s timer resets the MCU instead. The command responds `OK` and the board keeps running until the power cycle.
+   - Signals `markCleanShutdown` (ModeManager) and `persistReplayCounter` (TcSecurityDeframer instances), so the next boot is clean (no SYSTEM_FAULT safe mode) and the triggering frame cannot be replayed
+   - **Warm**: signals `clearQuickFaults` on [FatalHandler](../../FatalHandler/docs/sdd.md) to stop fault timers and zero `scratch[0]`, then calls `sys_reboot(SYS_REBOOT_WARM)`, which resets the MCU at once. The command response is not received.
+   - **Cold**: signals `deferFaultReboot` on [FatalHandler](../../FatalHandler/docs/sdd.md) to stop fault timers and defer FATAL reboots without zeroing `scratch[0]` early, then stops feeding the external watchdog (`stopWatchdog`), which power-cycles the whole board (clearing `scratch[0]`), peripherals included, about 44 s later. With JP6 open there is no external watchdog, so a 60 s fallback timer signals `clearQuickFaults` right before calling `sys_reboot(SYS_REBOOT_COLD)`. The command responds `OK` and the board keeps running until the power cycle.
 
 `sys_reboot(SYS_REBOOT_COLD)` is not used for a cold reset: on the RP2350 it only resets the MCU, the same as a warm reset, and leaves a stuck I2C device stuck.
 
 ### Fault injection
 
-`INJECT_FAULT(kind)` works only in images built with `CONFIG_PROVES_FAULT_INJECTION` (the native_sim board turns it on; flight builds leave it off and answer `FaultInjectionDisabled`). It raises a fault on purpose so tests can prove each fault path reboots the board (`test/int/fault_reboot_test.py`). Every kind reboots at once, without `prepareForReboot`, so ModeManager boots into SYSTEM_FAULT safe mode:
+`INJECT_FAULT(kind)` works only in images built with `CONFIG_PROVES_FAULT_INJECTION` (the native_sim board turns it on; flight builds leave it off, omit `overflowStack()` from ROM, and answer `FaultInjectionDisabled`). It raises a fault on purpose so tests can prove each fault path reboots the board (`test/int/fault_reboot_test.py`). Every kind flushes `persistReplayCounter` and reboots at once, without `markCleanShutdown`, so ModeManager boots into SYSTEM_FAULT safe mode:
 
 | Kind | Path to the reboot |
 |---|---|
@@ -77,7 +77,10 @@ classDiagram
 | coldReset | sync input | Triggers a cold reset of the system |
 | warmReset | sync input | Triggers a warm reset of the system |
 | stopWatchdog | output | Stops the external watchdog so it power-cycles the board (cold reset) |
-| prepareForReboot | output [3] | Signalled to every connected component before `sys_reboot` so it can persist state: ModeManager sets its clean-shutdown flag; the TcSecurityDeframer instances flush the anti-replay sequence number so the frame that commanded the reboot is not replayable after it. Unconnected indices are skipped. |
+| markCleanShutdown | output | Signalled to ModeManager before a commanded reset so it records a clean shutdown |
+| persistReplayCounter | output [2] | Signalled to TcSecurityDeframer instances before a commanded reset or `INJECT_FAULT` so the triggering frame cannot be replayed after reboot |
+| clearQuickFaults | output | Clears FatalHandler's quick-fault count and stops fault timers before `WARM_RESET` or right before the JP6-open `COLD_RESET` fallback reboot |
+| deferFaultReboot | output | Stops FatalHandler's fault timers and defers FATAL reboots at `COLD_RESET` start without clearing `scratch[0]` early |
 
 ## Sequence Diagrams
 

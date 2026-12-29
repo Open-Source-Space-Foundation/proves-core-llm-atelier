@@ -15,7 +15,7 @@
 LOG_MODULE_REGISTER(watchdog_sim, LOG_LEVEL_INF);
 
 #if defined(CONFIG_PROVES_RESET_SCRATCH_SIM)
-void reset_scratch_sim_host_set(uint32_t value);
+#include <reset_scratch_sim.h>
 #endif
 
 #define WATCHDOG_SIM_POLL_MS 100

@@ -45,21 +45,23 @@ module Components {
         @ Port to invoke a warm reset
         sync input port warmReset: Fw.Signal
 
-        @ Ports notified before reboot so components can persist state (ModeManager sets its clean
-        @ shutdown flag; TcSecurityDeframer instances flush the anti-replay sequence number)
-        output port prepareForReboot: [3] Fw.Signal
+        @ Port notified before a commanded reset so ModeManager records a clean shutdown
+        output port markCleanShutdown: Fw.Signal
 
-        @ Ports that make the TcSecurityDeframer instances persist their anti-replay counter before INJECT_FAULT,
-        @ so the captured INJECT_FAULT frame cannot be replayed after the reboot. Not prepareForReboot: that would
-        @ also mark a clean shutdown, and the fault must boot into SYSTEM_FAULT safe mode.
+        @ Ports that make the TcSecurityDeframer instances persist their anti-replay counter before
+        @ a commanded reset or INJECT_FAULT, so the triggering frame cannot be replayed after reboot
         output port persistReplayCounter: [2] Fw.Signal
 
         @ Port to stop feeding the external watchdog, which then power-cycles the board
         output port stopWatchdog: Fw.Signal
 
-        @ Port to clear FatalHandler's fault reboot count before a commanded reset, so the ground can re-arm fast
-        @ fault reboots without a power cycle
+        @ Port to clear FatalHandler's fault reboot count and stop fault timers before WARM_RESET
+        @ or right before the COLD_RESET fallback MCU reset (JP6 open)
         output port clearQuickFaults: Fw.Signal
+
+        @ Port to stop FatalHandler's fault timers and defer FATAL reboots at COLD_RESET start
+        @ without clearing the scratch count early
+        output port deferFaultReboot: Fw.Signal
 
         ###############################################################################
         # Standard AC Ports: Required for Channels, Events, Commands, and Parameters  #

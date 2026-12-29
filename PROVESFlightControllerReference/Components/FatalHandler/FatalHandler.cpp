@@ -13,14 +13,13 @@
 #include <Fw/FPrimeBasicTypes.hpp>
 #include <Fw/Logger/Logger.hpp>
 #include <PROVESFlightControllerReference/Components/FatalHandler/FatalHandler.hpp>
+#include <PROVESFlightControllerReference/Components/FatalHandler/FaultLoopCounter.hpp>
+#include <PROVESFlightControllerReference/Components/FatalHandler/ResetScratch.hpp>
 
 #include <zephyr/fatal.h>
+#include <zephyr/irq.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/reboot.h>
-
-#if defined(CONFIG_SOC_SERIES_RP2350)
-#include <hardware/structs/watchdog.h>
-#endif
 
 #if defined(CONFIG_ARCH_POSIX)
 extern "C" void arch_busy_wait(uint32_t usec_to_wait);  // native_sim's busy wait, which advances simulated time
@@ -36,71 +35,49 @@ extern "C" void arch_busy_wait(uint32_t usec_to_wait);  // native_sim's busy wai
 // Fault reboot loop limit
 //
 // A word that survives a warm reboot but not a power cycle counts fault reboots. The count clears after
-// HEALTHY_UPTIME without a fault, and on a commanded reset. Once it reaches QUICK_FAULT_LIMIT, a FATAL event reboots
-// only after CONFIG_PROVES_SUPPRESSED_FATAL_REBOOT_S (the board answers meanwhile, and a hung thread still gets a
-// reboot), and a kernel fault reboots only after SLOW_REBOOT_DELAY_S. So a fault that comes back at every boot ends in
-// a slow loop that lets the ground in, not in a fast loop that never does.
+// HEALTHY_UPTIME without a fault, on WARM_RESET, and right before the COLD_RESET fallback MCU reset (with JP6
+// bridged, the external watchdog power cycle clears it automatically). Once the count reaches QUICK_FAULT_LIMIT,
+// a FATAL event reboots only after CONFIG_PROVES_SUPPRESSED_FATAL_REBOOT_S (the board answers meanwhile, and a
+// hung thread still gets a reboot), and a kernel fault reboots only after SLOW_REBOOT_DELAY_S.
 // ----------------------------------------------------------------------
 
 namespace {
 
-constexpr U32 QUICK_FAULT_MAGIC = 0xB20F0000u;  //!< Upper half marks a valid count; anything else reads as 0
-constexpr U32 QUICK_FAULT_MASK = 0xFFFFu;
-constexpr U32 QUICK_FAULT_LIMIT = 3;
 // Below the external watchdog's 44 s, which would power-cycle the board and clear the count
 constexpr U32 SLOW_REBOOT_DELAY_S = 30;
 #define HEALTHY_UPTIME K_MINUTES(10)
 
-#if defined(CONFIG_SOC_SERIES_RP2350)
-// Watchdog scratch 0: kept through SYSRESETREQ, cleared by power-on reset. The bootrom uses scratch 4 to 7.
-U32 resetScratchGet() {
-    return watchdog_hw->scratch[0];
-}
-void resetScratchSet(U32 value) {
-    watchdog_hw->scratch[0] = value;
-}
-#elif defined(CONFIG_PROVES_RESET_SCRATCH_SIM)
-extern "C" uint32_t reset_scratch_sim_host_get(void);
-extern "C" void reset_scratch_sim_host_set(uint32_t value);
-U32 resetScratchGet() {
-    return reset_scratch_sim_host_get();
-}
-void resetScratchSet(U32 value) {
-    reset_scratch_sim_host_set(value);
-}
-#else
-// No word survives a reboot here: every fault reboots at once.
-U32 resetScratchGet() {
-    return 0;
-}
-void resetScratchSet(U32 value) {
-    ARG_UNUSED(value);
-}
-#endif
+Components::FaultLoopCounter s_faultLoop;
 
-U32 quickFaults() {
-    const U32 word = resetScratchGet();
-    return ((word & ~QUICK_FAULT_MASK) == QUICK_FAULT_MAGIC) ? (word & QUICK_FAULT_MASK) : 0;
-}
+void clearQuickFaultsOnTimer(struct k_timer* timer);
+void rebootAfterSuppressedFatal(struct k_timer* timer);
 
-void countQuickFault() {
-    const U32 count = quickFaults();
-    resetScratchSet(QUICK_FAULT_MAGIC | ((count < QUICK_FAULT_MASK) ? count + 1 : count));
-}
+K_TIMER_DEFINE(s_healthyTimer, clearQuickFaultsOnTimer, nullptr);
+K_TIMER_DEFINE(s_suppressedRebootTimer, rebootAfterSuppressedFatal, nullptr);
 
 void clearQuickFaultsOnTimer(struct k_timer* timer) {
     ARG_UNUSED(timer);
-    resetScratchSet(0);
+    const unsigned int key = irq_lock();
+    U32 nextWord = 0;
+    if (s_faultLoop.onHealthyTimer(nextWord)) {
+        Components::resetScratchSet(nextWord);
+    }
+    irq_unlock(key);
 }
 
 void rebootAfterSuppressedFatal(struct k_timer* timer) {
     ARG_UNUSED(timer);
-    countQuickFault();
+    const unsigned int key = irq_lock();
+    const Components::FaultLoopCounter::SuppressedTimerDecision decision =
+        s_faultLoop.onSuppressedRebootTimer(Components::resetScratchGet());
+    if (!decision.shouldReboot) {
+        irq_unlock(key);
+        return;
+    }
+    Components::resetScratchSet(decision.nextWord);
+    irq_unlock(key);
     sys_reboot(SYS_REBOOT_WARM);
 }
-
-K_TIMER_DEFINE(s_healthyTimer, clearQuickFaultsOnTimer, nullptr);
-K_TIMER_DEFINE(s_suppressedRebootTimer, rebootAfterSuppressedFatal, nullptr);
 
 int startHealthyTimer() {
     k_timer_start(&s_healthyTimer, HEALTHY_UPTIME, K_NO_WAIT);
@@ -122,26 +99,60 @@ FatalHandler ::FatalHandler(const char* const compName) : FatalHandlerComponentB
 FatalHandler ::~FatalHandler() {}
 
 void FatalHandler::FatalReceive_handler(const FwIndexType portNum, FwEventIdType Id) {
-    const U32 count = quickFaults();
-    if (count >= QUICK_FAULT_LIMIT) {
-        // The same fault came back at every boot. Stay up for a while so the ground can get in; a later FATAL does
-        // not push the reboot out. This boot is not healthy, so the count must not clear.
-        k_timer_stop(&s_healthyTimer);
-        if (k_timer_remaining_get(&s_suppressedRebootTimer) == 0) {
+    ARG_UNUSED(portNum);
+    const unsigned int key = irq_lock();
+    // Stop s_healthyTimer before reading scratch[0] so the 10-minute timer ISR cannot zero the count mid-decision.
+    k_timer_stop(&s_healthyTimer);
+    const U32 rawWord = resetScratchGet();
+    const bool suppressedTimerActive = k_timer_remaining_get(&s_suppressedRebootTimer) > 0;
+    const FaultLoopCounter::FatalDecision decision = s_faultLoop.onFatalEvent(rawWord, suppressedTimerActive);
+    U32 rebootInS = 0;
+    if (decision.outcome == FaultLoopCounter::FatalOutcome::REBOOT_NOW) {
+        resetScratchSet(decision.nextWord);
+    } else {
+        if (decision.startSuppressedTimer) {
             k_timer_start(&s_suppressedRebootTimer, K_SECONDS(CONFIG_PROVES_SUPPRESSED_FATAL_REBOOT_S), K_NO_WAIT);
         }
-        this->log_WARNING_HI_FatalRebootSuppressed(Id, count, k_timer_remaining_get(&s_suppressedRebootTimer) / 1000U);
+        rebootInS = k_timer_remaining_get(&s_suppressedRebootTimer) / 1000U;
+    }
+    irq_unlock(key);
+
+    if (decision.outcome != FaultLoopCounter::FatalOutcome::REBOOT_NOW) {
+        this->log_WARNING_HI_FatalRebootSuppressed(Id, decision.count, rebootInS);
         return;
     }
+
     Fw::Logger::log("FATAL %" PRI_FwEventIdType " handled.\n", Id);
-    countQuickFault();
-    // Reboot at once: the faulted software must not keep running. No prepareForReboot, so ModeManager
+    // Reboot at once: the faulted software must not keep running. No markCleanShutdown, so ModeManager
     // sees an unclean shutdown and boots into SYSTEM_FAULT safe mode.
     sys_reboot(SYS_REBOOT_WARM);
 }
 
 void FatalHandler::clearQuickFaults_handler(const FwIndexType portNum) {
-    resetScratchSet(0);
+    ARG_UNUSED(portNum);
+    const unsigned int key = irq_lock();
+    const FaultLoopCounter::ClearDecision decision = s_faultLoop.onClearQuickFaults();
+    if (decision.stopHealthyTimer) {
+        k_timer_stop(&s_healthyTimer);
+    }
+    if (decision.stopSuppressedTimer) {
+        k_timer_stop(&s_suppressedRebootTimer);
+    }
+    resetScratchSet(decision.nextWord);
+    irq_unlock(key);
+}
+
+void FatalHandler::deferFaultReboot_handler(const FwIndexType portNum) {
+    ARG_UNUSED(portNum);
+    const unsigned int key = irq_lock();
+    const FaultLoopCounter::ColdResetDecision decision = s_faultLoop.onColdResetStart();
+    if (decision.stopHealthyTimer) {
+        k_timer_stop(&s_healthyTimer);
+    }
+    if (decision.stopSuppressedTimer) {
+        k_timer_stop(&s_suppressedRebootTimer);
+    }
+    irq_unlock(key);
 }
 
 }  // namespace Components
@@ -153,9 +164,13 @@ void FatalHandler::clearQuickFaults_handler(const FwIndexType portNum) {
 extern "C" void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf* esf) {
     ARG_UNUSED(reason);
     ARG_UNUSED(esf);
-    const U32 count = quickFaults();
-    countQuickFault();
-    if (count >= QUICK_FAULT_LIMIT) {
+    const unsigned int key = irq_lock();
+    const Components::FaultLoopCounter::KernelFatalDecision decision =
+        Components::FaultLoopCounter::onKernelFatal(Components::resetScratchGet());
+    Components::resetScratchSet(decision.nextWord);
+    irq_unlock(key);
+
+    if (decision.slowReboot) {
         // Interrupts are already locked here. 1 s steps: one 32-bit busy wait cannot exceed 2^32 cycles (28 s)
         for (U32 second = 0; second < SLOW_REBOOT_DELAY_S; second++) {
 #if defined(CONFIG_ARCH_POSIX)
