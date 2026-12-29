@@ -6,12 +6,11 @@ Pytest configuration for integration tests.
 
 import csv
 import os
-import random
 import threading
 import time
 
 import pytest
-from common import FIB_BACKOFF, cmdDispatch, set_radio_recover_fn
+from common import cmdDispatch, fib_backoff_sleep, set_radio_recover_fn
 from fprime_gds.common.testing_fw.api import IntegrationTestAPI
 
 # After TRANSMIT is first enabled the satellite flushes the event backlog that
@@ -284,8 +283,7 @@ def _establish_radio_link(fprime_test_api: IntegrationTestAPI) -> None:
         except Exception:
             if time.time() >= deadline:
                 raise
-            base = FIB_BACKOFF[min(attempt, len(FIB_BACKOFF) - 1)]
-            time.sleep(base * random.uniform(0.5, 1.5))
+            fib_backoff_sleep(attempt)
             attempt += 1
 
 
