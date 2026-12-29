@@ -42,13 +42,26 @@ void LoadSwitchTester ::testTurnOffWhenAlreadyOffIsQuiet() {
 
 void LoadSwitchTester ::testMisreadStillDrivesTurnOff() {
     // The real Zephyr GPIO driver reports OP_OK even when its read fails, and a failed read comes back LOW.
-    // The pin is on, the read says off: TURN_OFF must still pull it low.
-    this->m_pin = Fw::Logic::HIGH;
+    // Turn the switch on first, then misread LOW on turnOff: the pin must still be driven low, subscribers
+    // must be notified so face sensor managers deinit cleanly, and StatusChanged/IsOn must report OFF.
+    this->invoke_to_turnOn(0);
+    ASSERT_EQ(this->m_pin, Fw::Logic::HIGH);
+    this->clearHistory();
     this->m_misreadLow = true;
 
     this->invoke_to_turnOff(0);
 
     ASSERT_EQ(this->m_pin, Fw::Logic::LOW);
+    ASSERT_from_gpioSet_SIZE(1);
+    ASSERT_from_gpioSet(0, Fw::Logic::LOW);
+    ASSERT_from_loadSwitchStateChanged_SIZE(3);
+    for (U32 i = 0; i < 3; i++) {
+        ASSERT_from_loadSwitchStateChanged(i, Fw::On::OFF);
+    }
+    ASSERT_EVENTS_StatusChanged_SIZE(1);
+    ASSERT_EVENTS_StatusChanged(0, Fw::On::OFF);
+    ASSERT_TLM_IsOn_SIZE(1);
+    ASSERT_TLM_IsOn(0, Fw::On::OFF);
 }
 
 void LoadSwitchTester ::testFailedReadStillDrivesTurnOff() {

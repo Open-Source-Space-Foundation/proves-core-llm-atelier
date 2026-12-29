@@ -68,6 +68,13 @@ class LoadSwitch final : public LoadSwitchComponentBase {
     //! Read the switch state; FAILURE (after a StateReadFailed event) when the GPIO read fails
     Fw::Success getLoadSwitchState(Fw::On& state  //!< The current state (ON or OFF)
     );
+
+    // ----------------------------------------------------------------------
+    // Private member variables
+    // ----------------------------------------------------------------------
+
+    bool m_stateKnown = false;         //!< True once driveGpio has succeeded at least once
+    Fw::On m_lastState = Fw::On::OFF;  //!< Last successfully commanded switch state
 };
 
 }  // namespace Components

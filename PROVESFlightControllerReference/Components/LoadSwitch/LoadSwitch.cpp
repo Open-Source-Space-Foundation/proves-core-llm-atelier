@@ -60,9 +60,12 @@ void LoadSwitch ::GET_IS_ON_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) {
 
 Fw::Success LoadSwitch ::setLoadSwitchState(Fw::On state) {
     // The pin is always driven: a read that fails, or that a driver misreports, must never skip a TURN_OFF.
-    // Subscribers, the event and telemetry only hear about a change the read does not rule out.
+    // Subscribers, the event and telemetry hear about a change whenever the read fails, disagrees with the
+    // requested state, or disagrees with the last commanded state (catching drivers that report OP_OK + LOW
+    // on an I2C read failure while the switch is actually ON).
     Fw::On current = Fw::On::OFF;
-    const bool changing = this->getLoadSwitchState(current) != Fw::Success::SUCCESS || current != state;
+    const bool readFailed = this->getLoadSwitchState(current) != Fw::Success::SUCCESS;
+    const bool changing = readFailed || current != state || (this->m_stateKnown && this->m_lastState != state);
 
     // Set the GPIO high before notification on ON
     if (state == Fw::On::ON && !this->driveGpio(Fw::Logic::HIGH)) {
@@ -82,6 +85,9 @@ Fw::Success LoadSwitch ::setLoadSwitchState(Fw::On state) {
     if (state == Fw::On::OFF && !this->driveGpio(Fw::Logic::LOW)) {
         return Fw::Success::FAILURE;
     }
+
+    this->m_stateKnown = true;
+    this->m_lastState = state;
 
     if (changing) {
         this->log_ACTIVITY_HI_StatusChanged(state);
