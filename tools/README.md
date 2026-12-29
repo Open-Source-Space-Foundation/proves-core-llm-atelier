@@ -4,7 +4,7 @@ This directory contains development and analysis tools for the PROVES Core Refer
 
 ## Agent Metrics
 
-`agent_metrics.py` measures the agent review loop from GitHub: ticket to merge time, review rounds per PR, and findings per round by severity, category and outcome, and agent cost per PR. `check` gates one PR on its review ledger. See `docs/agents/review-record.md`.
+`agent_metrics.py` measures the agent review loop from GitHub: ticket to merge time, review rounds per PR, findings per round by severity, category and outcome, agent cost per PR, and bench results: board runs, failure causes and reverted fixes. `check` gates one PR on its review ledger. See `docs/agents/review-record.md`.
 
 ## Data Budget Tool
 

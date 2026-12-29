@@ -3,7 +3,7 @@ name: agent-metrics
 # The agent review loop's ledger (docs/agents/review-record.md).
 # ledger: a fix PR into a batch branch passes only once a review round with no
 #   blocking findings is on it, and every ledger record parses.
-# report: weekly metrics over every PR, in the job summary and as JSON.
+# report: weekly metrics over every PR and bench run, in the job summary and as JSON.
 on:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -34,6 +34,11 @@ jobs:
   report:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    # actions: read lets the report see the bench workflow's runs and jobs.
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:

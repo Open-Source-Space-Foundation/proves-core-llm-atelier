@@ -47,9 +47,8 @@ This forwards the command over UART to the camera.
    - Event: `ImageHeaderReceived` - "Received image header"
 
 3. **Image Data**
-   - Receives 512-byte chunks from camera
-   - Accumulates in image buffer
-   - Event: `UartReceived` - "Received UART data" (multiple times)
+   - Receives chunks from camera and forwards them to `CameraHandler`
+   - `CameraHandler` streams the payload bytes to disk and emits `ImageTransferProgress` events at 25%, 50%, and 75%
 
 4. **Image Complete**
    - Receives all expected bytes (size from header)
@@ -238,7 +237,7 @@ Monitor filesystem usage with the `fsSpace` component.
    - Check baud rate matches camera (115200)
 
 2. **Check camera is responding**
-   - Send any command and check for `UartReceived` events
+   - Send `CameraHandler.PING` and check for `PongReceived` events
    - Verify camera power
 
 3. **Check events**

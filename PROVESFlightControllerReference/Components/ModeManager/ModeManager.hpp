@@ -9,9 +9,11 @@
 
 #include <Os/File.hpp>
 #include <Os/Mutex.hpp>
+#include <atomic>
 
 #include "Fw/Time/Time.hpp"
 #include "Fw/Types/String.hpp"
+#include "PROVESFlightControllerReference/Components/ModeManager/FppConstantsAc.hpp"
 #include "PROVESFlightControllerReference/Components/ModeManager/ModeManagerComponentAc.hpp"
 
 namespace Components {
@@ -165,8 +167,8 @@ class ModeManager : public ModeManagerComponentBase {
         U32 commLossSeconds;  //!< COMM_LOSS_TIME seconds
     };
 
-    //! FPP defaults of the mode parameters; keep in step with ModeManager.fpp
-    static constexpr ModeParameters DEFAULT_MODE_PARAMETERS = {6.7f, 8.0f, 10, 3 * 60 * 60 * 24};
+    //! FPP defaults of the mode parameters (sourced from ModeManager.fpp constants)
+    static ModeParameters defaultModeParameters();
 
     //! Read the mode parameters; a group that breaks its bounds is reported and replaced by its defaults
     ModeParameters getModeParameters();
@@ -190,7 +192,7 @@ class ModeManager : public ModeManagerComponentBase {
     // Private member variables
     // ----------------------------------------------------------------------
 
-    SystemMode m_mode;                            //!< Current system mode
+    std::atomic<SystemMode> m_mode;               //!< Current system mode (atomic for lock-free getMode_handler reads)
     U32 m_safeModeEntryCount;                     //!< Counter for safe mode entries
     Components::SafeModeReason m_safeModeReason;  //!< Current safe mode reason
     U32 m_safeModeVoltageCounter;                 //!< Counter for low voltage in NORMAL mode

@@ -171,6 +171,16 @@ TEST(Parameters, ZeroDebounceAndCommLossFallBackToDefaults) {
     tester.testZeroDebounceAndCommLossFallBackToDefaults();
 }
 
+TEST(Parameters, NonFiniteVoltageParamsFallBackToDefaults) {
+    Components::ModeManagerTester tester;
+    tester.testNonFiniteVoltageParamsFallBackToDefaults();
+}
+
+TEST(Parameters, UninitModeParamsFallBackToDefaults) {
+    Components::ModeManagerTester tester(true);
+    tester.testUninitModeParamsFallBackToDefaults();
+}
+
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
