@@ -11,6 +11,8 @@
 # Writes board-forensics/<label>/.
 set -u
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 LABEL=${1:?usage: $0 <start|end> [current-sample-s]}
 SAMPLE_S=${2:-90}
 # At job start the step has 300 s in all; 60 s still spans one ~44 s watchdog power cycle
@@ -18,11 +20,22 @@ SAMPLE_S=${2:-90}
 OUT="board-forensics/$LABEL"
 mkdir -p "$OUT"
 
-# Same values integration-setup puts in GITHUB_ENV; needed when the job failed before that ran
-if [ -z "${PSU_TYPE:-}" ] && [ -r ~/actions-runner/.env ]; then
+# Same values integration-setup puts in GITHUB_ENV; fill any missing keys when the job failed before that ran
+# or when only a subset (for example PSU_TYPE) was passed externally.
+if [ -r ~/actions-runner/.env ] && { [ -z "${PSU_TYPE:-}" ] || [ -z "${OPENOCD_ADAPTER_SERIAL:-}" ] || [ -z "${BOARD_TTY:-}" ]; }; then
     while IFS= read -r line || [ -n "$line" ]; do
-        [[ "$line" =~ ^#.*$ || -z "$line" ]] && continue
-        export "${line?}"
+        [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+        [[ "$line" != *=* ]] && continue
+        key="${line%%=*}"
+        val="${line#*=}"
+        key="${key#"${key%%[![:space:]]*}"}"
+        key="${key%"${key##*[![:space:]]}"}"
+        [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+        [ -n "${!key:-}" ] && continue
+        if [[ "$val" =~ ^\"(.*)\"$ || "$val" =~ ^\'(.*)\'$ ]]; then
+            val="${BASH_REMATCH[1]}"
+        fi
+        export "${key}=${val}"
     done <~/actions-runner/.env
 fi
 
@@ -79,69 +92,7 @@ fi
 OPENOCD=(timeout -k 5 60 "$HOME/openocd/src/openocd" -s "$HOME/openocd/tcl" -f interface/cmsis-dap.cfg)
 [ -n "${OPENOCD_ADAPTER_SERIAL:-}" ] && OPENOCD+=(-c "adapter serial $OPENOCD_ADAPTER_SERIAL")
 OPENOCD+=(-c "set USE_CORE 0" -f target/rp2350.cfg -c "adapter speed 5000")
-TCL=$(mktemp --suffix .tcl)
-trap 'rm -f "$TCL"' EXIT
-cat >"$TCL" <<'EOF'
-proc rd {a} {
-    if {[catch {set v [lindex [read_memory $a 32 1] 0]}]} { return "?" }
-    return [format 0x%08x $v]
-}
-init
-echo "SWD targets: [target names]"
-# TIMER0 TIMERAWL stops while a core is debug-halted (DBGPAUSE, reset value 3), so it moves between two samples
-# only if the resume worked and the core ran. Same PC with a WFI just before it is the idle thread, not a hang.
-set pcs {}
-set ticks {}
-set wfi 0
-set invalid {}
-for {set i 0} {$i < 5} {incr i} {
-    if {[catch {halt 1000} err]} {
-        echo "SAMPLE $i [target current] halt failed: $err"
-        lappend invalid "halt $i failed"
-        sleep 1000
-        continue
-    }
-    set regs {}
-    foreach r {pc lr sp msp psp xPSR control primask} {
-        if {![catch {set v [reg $r]}]} { lappend regs [string trim $v] }
-    }
-    if {![catch {set pc [lindex [string trim [reg pc]] end]}]} {
-        lappend pcs $pc
-        if {![catch {set op [lindex [read_memory [expr {$pc - 2}] 16 1] 0]}] && $op == 0xbf30} { incr wfi }
-    }
-    lappend ticks [rd 0x400B0028]
-    echo "SAMPLE $i [target current] [join $regs {; }]"
-    echo "SAMPLE $i CFSR=[rd 0xE000ED28] HFSR=[rd 0xE000ED2C] MMFAR=[rd 0xE000ED34] BFAR=[rd 0xE000ED38] SFSR=[rd 0xE000EDE4] WDREASON=[rd 0x400D8008] SCRATCH0=[rd 0x400D800C] TIMERAWL=[lindex $ticks end] DBGPAUSE=[rd 0x400B002C]"
-    if {[catch {resume} err]} {
-        echo "SAMPLE $i resume failed: $err"
-        lappend invalid "resume $i failed"
-    }
-    sleep 1000
-}
-foreach t [target names] { catch {$t resume} }
-set moved 0
-for {set i 1} {$i < [llength $ticks]} {incr i} {
-    set a [lindex $ticks [expr {$i - 1}]]
-    set b [lindex $ticks $i]
-    if {$a ne "?" && $b ne "?" && (($b - $a) & 0xffffffff) > 500000} { incr moved }
-}
-set npc [llength $pcs]
-set nuniq [llength [lsort -unique $pcs]]
-if {$npc < 2 || $moved < $npc - 1} {
-    lappend invalid "the timer moved over $moved of [expr {$npc - 1}] gaps, so the core did not run between every sample"
-}
-if {[llength $invalid]} {
-    echo "VERDICT samples not valid: [join $invalid {; }]"
-} elseif {$nuniq > 1} {
-    echo "VERDICT running: $nuniq different pcs in $npc samples"
-} elseif {$wfi == $npc} {
-    echo "VERDICT idle: pc [lindex $pcs 0] right after a WFI in all $npc samples, the core ran between them"
-} else {
-    echo "VERDICT stuck: pc [lindex $pcs 0] in all $npc samples, the core ran between them"
-}
-shutdown
-EOF
-"${OPENOCD[@]}" -f "$TCL" >"$OUT/swd.txt" 2>&1
+"${OPENOCD[@]}" -f "$SCRIPT_DIR/rp2350-forensics.tcl" >"$OUT/swd.txt" 2>&1
 grep -E "^(SWD|SAMPLE|VERDICT)|Error" "$OUT/swd.txt"
 
 # The whole supply status on one line per second; "output" shows a supply that switched itself off

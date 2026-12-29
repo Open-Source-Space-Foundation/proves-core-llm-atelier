@@ -111,8 +111,9 @@ jobs:
         # again within 50 s, gets the full forensics reading. Never flashes or formats; never fails the job.
         continue-on-error: true
         timeout-minutes: 6
-        run: |
-          timeout -k 10 300 ./tools/ci/board-forensics.sh start
+        uses: ./.github/actions/board-forensics
+        with:
+          mode: start
 
       - name: Prepare integration runner
         uses: ./.github/actions/integration-prepare
@@ -132,8 +133,10 @@ jobs:
         if: failure()
         continue-on-error: true
         timeout-minutes: 5
-        run: |
-          [ -d board-forensics/end ] || timeout -k 10 260 ./tools/ci/board-forensics.sh end 90
+        uses: ./.github/actions/board-forensics
+        with:
+          mode: end
+          sample-s: "90"
 
       - name: Format Filesystem
         if: always()
@@ -299,13 +302,15 @@ jobs:
           retention-days: 7
 
       - name: Board forensics on failure
-        # Before the filesystem format and before the supply goes off: SWD core samples, USB and kernel log,
-        # 90 s of supply current. Never fails the job.
+        # After a post-format failure (e.g. YAMCS round-trip) and before the supply goes off: captures
+        # board-forensics/end if the earlier step did not already run. Never fails the job.
         if: failure()
         continue-on-error: true
         timeout-minutes: 5
-        run: |
-          [ -d board-forensics/end ] || timeout -k 10 260 ./tools/ci/board-forensics.sh end 90
+        uses: ./.github/actions/board-forensics
+        with:
+          mode: end
+          sample-s: "90"
 
       - name: Upload board forensics
         if: always()
@@ -342,8 +347,9 @@ jobs:
         # again within 50 s, gets the full forensics reading. Never flashes or formats; never fails the job.
         continue-on-error: true
         timeout-minutes: 6
-        run: |
-          timeout -k 10 300 ./tools/ci/board-forensics.sh start
+        uses: ./.github/actions/board-forensics
+        with:
+          mode: start
 
       - name: Prepare integration runner
         uses: ./.github/actions/integration-prepare
@@ -470,8 +476,10 @@ jobs:
         if: failure()
         continue-on-error: true
         timeout-minutes: 5
-        run: |
-          [ -d board-forensics/end ] || timeout -k 10 260 ./tools/ci/board-forensics.sh end 90
+        uses: ./.github/actions/board-forensics
+        with:
+          mode: end
+          sample-s: "90"
 
       - name: Format Filesystem
         if: always()
