@@ -22,13 +22,16 @@ PowerMonitor ::~PowerMonitor() {}
 // ----------------------------------------------------------------------
 
 void PowerMonitor ::run_handler(FwIndexType portNum, U32 context) {
+    // Voltage validity matters only to ModeManager; these reads just refresh the INA219 telemetry
+    Fw::Success voltageValid;
+
     // System Power Monitor Requests
-    this->sysVoltageGet_out(0);
+    this->sysVoltageGet_out(0, voltageValid);
     this->sysCurrentGet_out(0);
     F64 sysPowerW = this->sysPowerGet_out(0);
 
     // Solar Panel Power Monitor Requests
-    this->solVoltageGet_out(0);
+    this->solVoltageGet_out(0, voltageValid);
     this->solCurrentGet_out(0);
     F64 solPowerW = this->solPowerGet_out(0);
 

@@ -56,6 +56,7 @@ if(FPRIME_PLATFORM STREQUAL "Zephyr" OR TCSEC_HAVE_HOST_MBEDTLS)
             "${CMAKE_CURRENT_LIST_DIR}/Authenticator.cpp"
             "${CMAKE_CURRENT_LIST_DIR}/TcSecurityDeframer.cpp"
             "${CMAKE_CURRENT_LIST_DIR}/Parser.cpp"
+            "${CMAKE_CURRENT_LIST_DIR}/SequenceStore.cpp"
             "${CMAKE_CURRENT_LIST_DIR}/Validator.cpp"
         DEPENDS
             ${TCSEC_PLATFORM_DEPENDS}
@@ -95,13 +96,13 @@ else()
 endif()
 
 ### Unit Tests ###
-# register_fprime_ut(
-#     AUTOCODER_INPUTS
-#         "${CMAKE_CURRENT_LIST_DIR}/TcSecurityDeframer.fpp"
-#     SOURCES
-#         "${CMAKE_CURRENT_LIST_DIR}/test/ut/TcSecurityDeframerTestMain.cpp"
-#         "${CMAKE_CURRENT_LIST_DIR}/test/ut/TcSecurityDeframerTester.cpp"
-#     DEPENDS
-#         STest # For rules-based testing
-#     UT_AUTO_HELPERS
-# )
+if(FPRIME_PLATFORM STREQUAL "Zephyr" OR TCSEC_HAVE_HOST_MBEDTLS)
+    register_fprime_ut(
+        AUTOCODER_INPUTS
+            "${CMAKE_CURRENT_LIST_DIR}/TcSecurityDeframer.fpp"
+        SOURCES
+            "${CMAKE_CURRENT_LIST_DIR}/test/ut/TcSecurityDeframerTestMain.cpp"
+            "${CMAKE_CURRENT_LIST_DIR}/test/ut/TcSecurityDeframerTester.cpp"
+        UT_AUTO_HELPERS
+    )
+endif()

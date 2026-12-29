@@ -118,7 +118,7 @@ module ComCcsdsLora {
         phase Fpp.ToCpp.Phases.startTasks """
         // configure() reads parameters, so it must run after loadParameters();
         // the startTasks phase is the first phase after parameters are loaded.
-        ComCcsdsLora::tcSecurityDeframer.configure();
+        ComCcsdsLora::tcSecurityDeframer.configure("//sequence_number_lora");
         """
     }
 

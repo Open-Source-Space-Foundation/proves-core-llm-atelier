@@ -5,31 +5,40 @@
 
 #pragma once
 
-#include <array>
 #include <cstdint>
 
 namespace Components {
 
+//! One magnetorquer coil: turns, loop area and drive limits, fixed at construction
 class Magnetorquer {
   public:
     // ----------------------------------------------------------------------
     //  Public types
     // ----------------------------------------------------------------------
 
-    enum class CoilShape { RECTANGULAR = 0, CIRCULAR = 1 };
-
     enum DirectionSign { POSITIVE = 1, NEGATIVE = -1 };
 
   public:
     // ----------------------------------------------------------------------
-    // Component construction and destruction
+    // Construction
     // ----------------------------------------------------------------------
 
-    //! Construct Magnetorquer object
-    Magnetorquer();
+    //! Construct a coil
+    Magnetorquer(double turns,                 //!< Number of turns
+                 double area,                  //!< Loop area (m²), see rectangleArea and circleArea
+                 double voltage,               //!< Voltage (V) supplied to the coil
+                 double resistance,            //!< Resistance (Ω) of the coil
+                 DirectionSign direction_sign  //!< Sign that maps a positive drive level to a positive dipole
+    );
 
-    //! Destroy Magnetorquer object
-    ~Magnetorquer();
+    //! Area of a rectangular loop: A = w * l
+    static double rectangleArea(double width,  //!< Width (m)
+                                double length  //!< Length (m)
+    );
+
+    //! Area of a circular loop: A = π * (d/2)^2
+    static double circleArea(double diameter  //!< Diameter (m)
+    );
 
   public:
     // ----------------------------------------------------------------------
@@ -45,17 +54,6 @@ class Magnetorquer {
     // ----------------------------------------------------------------------
     //  Private helper methods
     // ----------------------------------------------------------------------
-
-    //! Compute the coil area based on its shape and dimensions.
-    //!
-    //! For Rectangular: A = w * l
-    //! For Circular: A = π * (d/2)^2
-    //!
-    //! A is the area (m²)
-    //! w is the width (m)
-    //! l is the length (m)
-    //! d is the diameter (m)
-    double getCoilArea() const;
 
     //! Compute the maximum coil current based on its voltage and resistance.
     //!
@@ -97,23 +95,12 @@ class Magnetorquer {
     std::int8_t scaled8BitCurrent(double clampedCurrent  //<! Clamped current (A)
     ) const;
 
-  public:
-    // ----------------------------------------------------------------------
-    //  Public member variables
-    // ----------------------------------------------------------------------
-
-    double m_turns;       //<! Number of turns in the coil
-    double m_voltage;     //<! Voltage (V) supplied to the coil
-    double m_resistance;  //<! Resistance (Ω) of the coil
-
+  private:
+    double m_turns;                  //!< Number of turns in the coil
+    double m_area;                   //!< Loop area (m²)
+    double m_voltage;                //!< Voltage (V) supplied to the coil
+    double m_resistance;             //!< Resistance (Ω) of the coil
     DirectionSign m_direction_sign;  //!< Direction sign of the coil (positive or negative)
-
-    CoilShape m_shape;  //!< Shape of the coil
-
-    // Dimensions
-    double m_width;     //!< If the coil is Rectangular
-    double m_length;    //!< If the coil is Rectangular
-    double m_diameter;  //!< If the coil is Circular
 };
 
 }  // namespace Components

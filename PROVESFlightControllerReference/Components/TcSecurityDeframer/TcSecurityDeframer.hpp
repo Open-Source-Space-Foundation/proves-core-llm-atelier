@@ -14,6 +14,7 @@
 
 #include "PROVESFlightControllerReference/Components/TcSecurityDeframer/Authenticator.hpp"
 #include "PROVESFlightControllerReference/Components/TcSecurityDeframer/Parser.hpp"
+#include "PROVESFlightControllerReference/Components/TcSecurityDeframer/SequenceStore.hpp"
 #include "PROVESFlightControllerReference/Components/TcSecurityDeframer/TcSecurityDeframerComponentAc.hpp"
 #include "PROVESFlightControllerReference/Components/TcSecurityDeframer/Validator.hpp"
 
@@ -60,7 +61,7 @@ class TcSecurityDeframer final : public TcSecurityDeframerComponentBase {
     //! Handler implementation for run
     //!
     //! Rate-group tick (1 Hz in the reference deployment). Persists the in-memory sequence number to
-    //! SEQ_NUM_FILE_PATH when it differs from the last value known to be on disk. Runs on the
+    //! its slot files when it differs from the last value known to be on disk. Runs on the
     //! rate-group thread under m_persistLock only, never m_sequenceNumberLock, so the filesystem
     //! write cannot delay dataIn.
     void run_handler(FwIndexType portNum,  //!< The port number
@@ -69,7 +70,7 @@ class TcSecurityDeframer final : public TcSecurityDeframerComponentBase {
 
     //! Handler implementation for prepareForReboot
     //!
-    //! Flushes the in-memory sequence number to SEQ_NUM_FILE_PATH before an intentional reboot, under
+    //! Flushes the in-memory sequence number to its slot files before an intentional reboot, under
     //! m_persistLock so it cannot interleave with a run tick or SET_SEQ_NUM write.
     void prepareForReboot_handler(FwIndexType portNum  //!< The port number
                                   ) override;
@@ -90,6 +91,19 @@ class TcSecurityDeframer final : public TcSecurityDeframerComponentBase {
                                 U32 seqNum            //!< The sequence number to set
                                 ) override;
 
+    // ----------------------------------------------------------------------
+    // Parameter hooks
+    // ----------------------------------------------------------------------
+
+    //! Applies a PRM_SET of SEQ_NUM_WINDOW at once, so the operator sees its effect before PRM_SAVE
+    void parameterUpdated(FwPrmIdType id  //!< The parameter ID
+                          ) override;
+
+    //! Silent: configure() reads the parameters after they are loaded at startup
+    void parameterLoaded(FwPrmIdType id,       //!< The parameter ID
+                         Fw::ParamValid valid  //!< The parameter validity status
+                         ) override;
+
   public:
     // ----------------------------------------------------------------------
     // Public helper methods
@@ -97,21 +111,46 @@ class TcSecurityDeframer final : public TcSecurityDeframerComponentBase {
 
     //! Initialize component
     //!
-    //! Loads the sequence number from persistent storage
-    void configure();
+    //! Restores the sequence number from the slot files "<fileBase>.0" and "<fileBase>.1". Each instance
+    //! needs its own fileBase: two counters persisting to one file can regress it.
+    void configure(const char* fileBase  //!< Path prefix of this instance's slot files
+    );
 
   private:
     // ----------------------------------------------------------------------
     // Private helper methods
     // ----------------------------------------------------------------------
 
-    // Loads the sequence number from the specified file path
-    Os::File::Status readSequenceNumber(U32& value  //!< The variable to store the read sequence number
+    //! Result of checking a file path before reading it
+    enum class PathStatus {
+        Absent,  //!< Path definitely does not exist
+        File,    //!< Path exists and is a regular file
+        Error,   //!< Stat failed or path is not a regular file
+    };
+
+    //! Absent only on a definite DOESNT_EXIST, Error on any stat error or non-file, else File
+    PathStatus presence(const char* path  //!< The file path
     );
 
-    //! Writes the sequence number to the specified file path
+    //! Reads one slot file
+    SequenceStore::Slot readSlot(const Fw::StringBase& path  //!< The slot file path
+    );
+
+    //! Reads the pre-slot single-file record, used only before this board's first slot write
+    SequenceStore::Slot readLegacy();
+
+    //! Writes the value to m_writeSlot and, on success, moves m_writeSlot to the other slot, so the slot
+    //! just written becomes the backup. A failed write leaves m_writeSlot in place: the other slot still
+    //! holds the last value written successfully. Caller holds m_persistLock.
     Os::File::Status writeSequenceNumber(const U32 value  //!< The sequence number to write
     );
+
+    //! Writes the value to both slots, m_writeSlot first; stops at the first failure. Caller holds m_persistLock.
+    Os::File::Status writeBothSlots(const U32 value  //!< The sequence number to write
+    );
+
+    //! SEQ_NUM_WINDOW if it is in range, else the default with a SequenceNumberWindowInvalid event
+    U32 windowFromParam();
 
     //! Persists the in-memory sequence number if it differs from the value known to be on disk.
     //! Takes m_persistLock only; never m_sequenceNumberLock.
@@ -125,18 +164,19 @@ class TcSecurityDeframer final : public TcSecurityDeframerComponentBase {
     // m_sequenceNumberLock serializes validate-and-advance in dataIn against SET_SEQ_NUM, GET_SEQ_NUM and
     // configure(). The counter itself is atomic so run_handler can read it without that lock, keeping
     // SD-card I/O off the frame-processing thread.
-    Os::Mutex m_sequenceNumberLock;       //!< Mutex serializing sequence number validate-and-advance
-    Fw::String m_sequenceNumberFilePath;  //!< File path where sequence number is stored
-    std::atomic<U32> m_sequenceNumber;    //!< The current (last accepted) sequence number
-    U32 m_sequenceNumberWindow;           //!< The allowed window for sequence number validation
+    Os::Mutex m_sequenceNumberLock;     //!< Mutex serializing sequence number validate-and-advance
+    std::atomic<U32> m_sequenceNumber;  //!< The current (last accepted) sequence number
+    U32 m_sequenceNumberWindow;         //!< The allowed window for sequence number validation
 
     // m_persistLock serializes the three filesystem writers (run_handler, prepareForReboot_handler and
     // SET_SEQ_NUM) and guards m_persistedSequenceNumber. dataIn never takes it. Lock order where both are
     // held: m_sequenceNumberLock then m_persistLock (SET_SEQ_NUM); the two signal handlers take
     // m_persistLock alone.
     Os::Mutex m_persistLock;        //!< Mutex serializing sequence number file I/O
-    U32 m_persistedSequenceNumber;  //!< Last value written to the file; set to (value - 1) after a failed write so the
-                                    //!< next tick rewrites it
+    U32 m_persistedSequenceNumber;  //!< Last value written to disk; set to (value - 1) when the next tick must write
+    bool m_persistBothSlots;        //!< True when both slots must be rewritten (e.g. after a partial SET_SEQ_NUM write)
+    Fw::String m_slotPaths[SequenceStore::kSlotCount];  //!< This instance's slot files
+    U8 m_writeSlot;                                     //!< Slot the next write goes to
 
     uint32_t m_hmacKeyId;  //!< The HMAC key ID used for authentication
 };

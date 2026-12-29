@@ -64,14 +64,6 @@ class DetumbleManager final : public DetumbleManagerComponentBase {
                              U32 cmdSeq,           //!< The command sequence number
                              const Components::DetumbleMode& mode) override;
 
-  public:
-    // ----------------------------------------------------------------------
-    //  Public helper methods
-    // ----------------------------------------------------------------------
-
-    //! Configure and initialize magnetorquer coils from parameters
-    void configure();
-
   private:
     // ----------------------------------------------------------------------
     //  Private helper methods
@@ -129,6 +121,9 @@ class DetumbleManager final : public DetumbleManagerComponentBase {
     //! Actions to perform in the SENSING_MAGNETIC_FIELD state
     void stateSensingMagneticFieldActions();
 
+    //! Drive levels that produce the B-dot dipole, from the coil parameters as they are now
+    DriveLevels bdotDriveLevels(const std::array<double, 3>& magnetic_moment);
+
     //! Start a torque pulse with the given drive levels and enter the given actuating state
     void beginTorque(const DriveLevels& drive_levels, DetumbleState::T actuating_state);
 
@@ -142,11 +137,6 @@ class DetumbleManager final : public DetumbleManagerComponentBase {
 
     BDot m_bdot;                           //!< B-Dot detumble algorithm class
     StrategySelector m_strategy_selector;  //!< Detumble helper class
-    Magnetorquer m_x_plus_magnetorquer;    //!< X+ Coil parameters
-    Magnetorquer m_x_minus_magnetorquer;   //!< X- Coil parameters
-    Magnetorquer m_y_plus_magnetorquer;    //!< Y+ Coil parameters
-    Magnetorquer m_y_minus_magnetorquer;   //!< Y- Coil parameters
-    Magnetorquer m_z_minus_magnetorquer;   //!< Z- Coil parameters
 
     DetumbleMode m_mode = DetumbleMode::DISABLED;          //!< Detumble mode
     DetumbleState m_state = DetumbleState::COOLDOWN;       //!< Detumble state

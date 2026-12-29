@@ -20,6 +20,16 @@ from fprime_gds.plugin.definitions import gds_plugin
 # another one (the native_sim keeps its own so it never resets the board's counter).
 _SEQUENCE_NUMBER_FILENAME = "sequence_number.bin"
 _SEQUENCE_NUMBER_DIR = os.path.dirname(os.path.abspath(__file__))
+# The plugin is installed editable (make framer-plugin), so the repository is two levels up.
+_AUTH_KEY_HEADER = os.path.join(
+    _SEQUENCE_NUMBER_DIR,
+    "..",
+    "..",
+    "PROVESFlightControllerReference",
+    "Components",
+    "TcSecurityDeframer",
+    "AuthDefaultKey.h",
+)
 SEQUENCE_NUMBER_FILE = os.environ.get("PROVES_SEQUENCE_NUMBER_FILE") or os.path.join(
     _SEQUENCE_NUMBER_DIR, _SEQUENCE_NUMBER_FILENAME
 )
@@ -34,14 +44,15 @@ def claim_sequence_number(filename: str) -> int:
     call, so a number written by the sequence sync takes effect on the very
     next frame. The advanced number is stored before the claimed one is
     sent, so a crash after sending cannot reuse it. A missing file starts at
-    0. An unreadable file raises: guessing a number could replay one the
-    board already accepted.
+    1: a fresh board holds 0 as its last accepted number and rejects a
+    repeat of it. An unreadable file raises: guessing a number could replay
+    one the board already accepted.
     """
     try:
         with open(filename, "r", encoding="utf-8") as f:
             sequence_number = int(f.read().strip())
     except FileNotFoundError:
-        sequence_number = 0
+        sequence_number = 1
     next_number = (sequence_number + 1) % _SEQUENCE_NUMBER_MODULUS
     # Write a sibling file and rename it over the original, so a reader never
     # sees a truncated file.
@@ -64,9 +75,7 @@ def get_default_auth_key_from_header() -> str:
         ValueError: If AuthDefaultKey.h does not contain a valid key
         IOError: If there is an error reading the file
     """
-    path = (
-        "PROVESFlightControllerReference/Components/TcSecurityDeframer/AuthDefaultKey.h"
-    )
+    path = os.path.normpath(_AUTH_KEY_HEADER)
 
     if not os.path.exists(path):
         raise FileNotFoundError(
@@ -109,8 +118,6 @@ class AuthenticateFramer(FramerDeframer):
     def __init__(
         self,
         spi=0,
-        window_size=50,
-        authentication_type="HMAC",
         authentication_key=None,
         **kwargs,
     ):
@@ -118,8 +125,6 @@ class AuthenticateFramer(FramerDeframer):
 
         Args:
             spi: Security Parameter Index (default: 0)
-            window_size: Window size for authentication (default: 50)
-            authentication_type: Type of authentication (default: "HMAC")
             authentication_key: Authentication key as hex string without 0x prefix (default: reads from spi_dict.txt)
             **kwargs: Additional keyword arguments (ignored for now)
         """
@@ -127,8 +132,6 @@ class AuthenticateFramer(FramerDeframer):
 
         # Store values from CLI arguments or defaults
         self.spi = spi
-        self.window_size = window_size
-        self.authentication_type = authentication_type
         # Use provided key or read from AuthDefaultKey.h
         if authentication_key is None:
             authentication_key = get_default_auth_key_from_header()
@@ -188,16 +191,6 @@ class AuthenticateFramer(FramerDeframer):
                 "type": int,
                 "help": "Security Parameter Index (default: 0)",
                 "default": 0,
-            },
-            ("--window-size",): {
-                "type": int,
-                "help": "Window size for authentication (default: 50)",
-                "default": 50,
-            },
-            ("--authentication-type",): {
-                "type": str,
-                "help": "Type of authentication algorithm (default: HMAC)",
-                "default": "HMAC",
             },
             ("--authentication-key",): {
                 "type": str,

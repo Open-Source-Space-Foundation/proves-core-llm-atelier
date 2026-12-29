@@ -9,44 +9,37 @@ ends on the confirmed --ota-image, which only a reflash can undo (CI does this).
 """
 
 import os
-import shutil
 import tempfile
-import time
 import zlib
 from datetime import datetime
 
 import pytest
-from common import proves_send_and_assert_command, resync_sequence_number
-from fprime_gds.common.files.helpers import FileStates
+from common import (
+    FILE_MANAGER,
+    PREPARE_TIMEOUT_S,
+    UPDATE_TIMEOUT_S,
+    UPDATER,
+    WORKER,
+    apply_uart_only_repeater,
+    assert_uplink_chunk,
+    onboard_crc,
+    proves_send_and_assert_command,
+    resync_sequence_number,
+    uplink_uart,
+)
 from fprime_gds.common.models.serialize.time_type import TimeType
 from fprime_gds.common.testing_fw.api import IntegrationTestAPI
 
 pytestmark = [pytest.mark.ota, pytest.mark.uart_only]
 
-UPDATER = "Update.updater"
-WORKER = "Update.worker"
-FILE_MANAGER = "FileHandling.fileManager"
 RESET_MANAGER = "ReferenceDeployment.resetManager"
 VERSION = "CdhCore.version"
 DEFRAMER = "ComCcsdsUart.tcSecurityDeframer"
 
-UPDATE_TIMEOUT_S = 180
-PREPARE_TIMEOUT_S = 60
 BOOT_TIMEOUT_SWAP_S = 150
 BOOT_TIMEOUT_PLAIN_S = 60
 # ~35 min for a ~676KB image at --file-uplink-cooldown 0.6; lower once #457 lands.
 UART_UPLINK_TIMEOUT_S = 3600
-# Larger chunks overflow the 248B TC frame and every DATA packet is silently dropped.
-MAX_UPLINK_CHUNK = 204
-
-
-def _assert_uplink_chunk(api: IntegrationTestAPI) -> None:
-    """Fail fast on an uplink chunk size the board would silently drop."""
-    chunk = api.pipeline.files.uplinker.chunk
-    assert chunk <= MAX_UPLINK_CHUNK, (
-        f"file-uplink chunk size {chunk} > {MAX_UPLINK_CHUNK}: "
-        f"pass --file-uplink-chunk-size {MAX_UPLINK_CHUNK} to pytest"
-    )
 
 
 def _local_crc(path: str) -> int:
@@ -58,39 +51,12 @@ def _local_crc(path: str) -> int:
     return ~crc & 0xFFFFFFFF
 
 
-def _onboard_crc(
-    api: IntegrationTestAPI, dest: str, timeout: float = 120
-) -> int | None:
-    """Return the board-computed CRC32 of ``dest``, or None on failure."""
-    api.send_command(f"{FILE_MANAGER}.CalculateCrc", [dest])
-    evt = api.await_event(f"{FILE_MANAGER}.CalculateCrcSucceeded", timeout=timeout)
-    if evt is None:
-        return None
-    return evt.args[1].val
-
-
-def _uplink_uart(
-    api: IntegrationTestAPI, local: str, dest: str, timeout: float
-) -> bool:
-    """Uplink a temp copy of ``local`` (the GDS uplinker deletes its source) and wait for IDLE."""
-    with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tmp:
-        staged = tmp.name
-    shutil.copyfile(local, staged)
-    uplinker = api.pipeline.files.uplinker
-    uplinker.enqueue(staged, dest)
-    deadline = time.time() + timeout
-    time.sleep(1)
-    while time.time() < deadline and uplinker.state != FileStates.IDLE:
-        time.sleep(1)
-    return uplinker.state == FileStates.IDLE
-
-
 def _uplink_and_verify_crc(api: IntegrationTestAPI, local: str, dest: str) -> int:
     """Uplink ``local`` to ``dest``, assert the on-board CRC matches, and return it."""
     expected = _local_crc(local)
-    idle = _uplink_uart(api, local, dest, UART_UPLINK_TIMEOUT_S)
+    idle = uplink_uart(api, local, dest, UART_UPLINK_TIMEOUT_S)
     assert idle, f"UART uplinker did not return to IDLE for {dest}"
-    actual = _onboard_crc(api, dest)
+    actual = onboard_crc(api, dest)
     actual_str = "None" if actual is None else f"0x{actual:08x}"
     assert actual == expected, (
         f"on-board CRC {actual_str} != expected 0x{expected:08x} for {dest}"
@@ -101,16 +67,6 @@ def _uplink_and_verify_crc(api: IntegrationTestAPI, local: str, dest: str) -> in
 def _resync(api: IntegrationTestAPI) -> None:
     """Resync the auth sequence number. Must be the last command before a COLD_RESET."""
     resync_sequence_number(api, DEFRAMER)
-
-
-def _apply_uart_only_repeater(api: IntegrationTestAPI) -> None:
-    """Downlink over UART only. The parameter is RAM-only, so re-apply after every reboot."""
-    # [uart, lora, sband]; array arguments are passed as a JSON string.
-    api.send_command(
-        "ReferenceDeployment.downlinkRepeater.CHANNEL_ENABLED_PRM_SET",
-        ['["ENABLED", "DISABLED", "DISABLED"]'],
-    )
-    time.sleep(1)
 
 
 def _cold_reset(api: IntegrationTestAPI) -> TimeType:
@@ -163,7 +119,7 @@ def _reboot_and_get_version(api: IntegrationTestAPI, swap_expected: bool) -> str
     timeout = BOOT_TIMEOUT_SWAP_S if swap_expected else BOOT_TIMEOUT_PLAIN_S
     start = _cold_reset(api)
     version = _project_version_after_boot(api, start, timeout)
-    _apply_uart_only_repeater(api)
+    apply_uart_only_repeater(api)
     _resync(api)
     return version
 
@@ -206,9 +162,9 @@ def test_ota_negative_paths(
     ota_config,
 ):
     """A wrong CRC is rejected before any flash write, and an update needs a fresh PREPARE."""
-    _assert_uplink_chunk(fprime_test_api)
+    assert_uplink_chunk(fprime_test_api)
 
-    _apply_uart_only_repeater(fprime_test_api)
+    apply_uart_only_repeater(fprime_test_api)
     api = fprime_test_api
     # Unique file name per run so a stale file on the SD card is never reused.
     dest = f"/otaneg{os.getpid() % 100000}.bin"
@@ -219,9 +175,9 @@ def test_ota_negative_paths(
             tmp.write(os.urandom(1024))
             junk_local = tmp.name
 
-        idle = _uplink_uart(api, junk_local, dest, 60)
+        idle = uplink_uart(api, junk_local, dest, 60)
         assert idle, f"UART uplinker did not return to IDLE for {dest}"
-        good_crc = _onboard_crc(api, dest, timeout=30)
+        good_crc = onboard_crc(api, dest, timeout=30)
         assert good_crc is not None, "could not read on-board CRC of uploaded image"
         wrong_crc = (good_crc ^ 0xFFFFFFFF) & 0xFFFFFFFF
 
@@ -275,9 +231,9 @@ def test_ota_invalid_image_is_not_booted(
 ):
     """A file that is not a signed image passes the CRC gate, but MCUBoot refuses to boot it."""
     original, _ = restore_original_image
-    _assert_uplink_chunk(fprime_test_api)
+    assert_uplink_chunk(fprime_test_api)
 
-    _apply_uart_only_repeater(fprime_test_api)
+    apply_uart_only_repeater(fprime_test_api)
     api = fprime_test_api
     # Unique file name per run so a stale file on the SD card is never reused.
     dest = f"/otabad{os.getpid() % 100000}.bin"
@@ -341,9 +297,9 @@ def test_ota_swap_and_revert(
     assert build_id not in original, (
         f"board already runs {original!r}; flash the original image first"
     )
-    _assert_uplink_chunk(fprime_test_api)
+    assert_uplink_chunk(fprime_test_api)
 
-    _apply_uart_only_repeater(fprime_test_api)
+    apply_uart_only_repeater(fprime_test_api)
     api = fprime_test_api
     # Unique file name per run so a stale file on the SD card is never reused.
     dest = f"/ota-{os.getpid() % 100000}.bin"

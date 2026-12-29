@@ -9,7 +9,7 @@ The INA219 Manager component interfaces with the INA219 current/power monitor to
 
 ## Usage Examples
 
-The INA219 Manager component is designed to be called periodically to collect and return sensor data. It operates as a passive component that responds to manager calls.
+The INA219 Manager component is designed to be called periodically to collect and return sensor data. It operates as a passive component that responds to manager calls. Its ports and commands are guarded: the Zephyr INA219 driver has no lock, and the rate group and the command dispatcher both read the device.
 
 ### Typical Usage
 
@@ -34,7 +34,7 @@ classDiagram
             + Ina219Manager(const char* compName)
             + ~Ina219Manager()
             + configure(const struct device* dev)
-            - voltageGet_handler(const FwIndexType portNum): F64
+            - voltageGet_handler(const FwIndexType portNum, Fw::Success& valid): F64
             - currentGet_handler(const FwIndexType portNum): F64
             - powerGet_handler(const FwIndexType portNum): F64
         }
@@ -45,9 +45,9 @@ classDiagram
 ## Port Descriptions
 | Name | Type | Description |
 |---|---|---|
-| VoltageGet | sync input | Triggers voltage data collection and returns voltage in volts |
-| CurrentGet | sync input | Triggers current data collection and returns current in amps |
-| PowerGet | sync input | Triggers power data collection and returns power in watts |
+| VoltageGet | guarded input | Triggers voltage data collection and returns voltage in volts; `valid` is FAILURE (and the value 0) when the device is not ready or the driver read fails |
+| CurrentGet | guarded input | Triggers current data collection and returns current in amps (0 on a failed read) |
+| PowerGet | guarded input | Triggers power data collection and returns power in watts (0 on a failed read) |
 
 ## Sequence Diagrams
 

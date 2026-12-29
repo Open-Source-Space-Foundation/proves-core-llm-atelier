@@ -1,5 +1,6 @@
 module Drv {
-    port VoltageGet -> F64
+    @ Read a voltage in volts. valid is FAILURE when the device could not be read; the value is then 0
+    port VoltageGet(ref valid: Fw.Success) -> F64
     port CurrentGet -> F64
     port PowerGet -> F64
 }
@@ -32,6 +33,9 @@ module Drv {
 
         @ Event for reporting INA219 not ready error
         event DeviceNotReady() severity warning high format "INA219 device not ready" throttle 5
+
+        @ Event for reporting a failed sample fetch or channel read
+        event ReadFailed(status: I32) severity warning low format "INA219 read failed with status {}" throttle 5
 
         @ Event for reporting voltage reading
         event VoltageReading(voltage: F64) severity activity low format "Voltage: {} V"

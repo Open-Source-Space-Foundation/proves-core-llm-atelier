@@ -47,6 +47,14 @@ target_include_directories(security_deframer_validator PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/../../..
 )
 
+# TcSecurityDeframer SequenceStore
+add_library(security_deframer_sequence_store STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../PROVESFlightControllerReference/Components/TcSecurityDeframer/SequenceStore.cpp
+)
+target_include_directories(security_deframer_sequence_store PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../..
+)
+
 # TcSecurityDeframer Authenticator
 add_library(security_deframer_authenticator STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../PROVESFlightControllerReference/Components/TcSecurityDeframer/Authenticator.cpp
@@ -110,6 +118,7 @@ foreach(test_src ${TEST_SOURCES})
         detumble_manager_strategy_selector
         security_deframer_parser
         security_deframer_validator
+        security_deframer_sequence_store
         security_deframer_authenticator
         rtc_manager_time_discipline
         proves_router_bypasser

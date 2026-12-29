@@ -9,9 +9,11 @@
 
 #include <Os/File.hpp>
 #include <Os/Mutex.hpp>
+#include <atomic>
 
 #include "Fw/Time/Time.hpp"
 #include "Fw/Types/String.hpp"
+#include "PROVESFlightControllerReference/Components/ModeManager/FppConstantsAc.hpp"
 #include "PROVESFlightControllerReference/Components/ModeManager/ModeManagerComponentAc.hpp"
 
 namespace Components {
@@ -126,14 +128,18 @@ class ModeManager : public ModeManagerComponentBase {
     //! Fall back to the default state (NORMAL, count 0, reason NONE) when persisted state is missing or unusable
     void useDefaultState();
 
-    //! Enter safe mode with specified reason
-    void enterSafeMode(Components::SafeModeReason reason);
+    //! Whether a safe-mode entry dispatches the safe-mode command sequence
+    enum class SafeModeSequence : U8 { RUN, SKIP };
 
-    //! Exit safe mode (manual command)
+    //! The only NORMAL -> SAFE_MODE transition. Asserts the mode is NORMAL: callers decide what an
+    //! entry request in SAFE_MODE means (ignore, OK no-op, or keep the reason)
+    void enterSafeMode(Components::SafeModeReason reason, SafeModeSequence sequence);
+
+    //! The only SAFE_MODE -> NORMAL transition. Asserts the mode is SAFE_MODE
     void exitSafeMode();
 
-    //! Exit safe mode automatically due to voltage recovery
-    void exitSafeModeAutomatic(F32 voltage);
+    //! Send the current mode on every connected modeChanged port
+    void broadcastMode();
 
     //! Turn off non-critical components
     void turnOffNonCriticalComponents();
@@ -150,8 +156,22 @@ class ModeManager : public ModeManagerComponentBase {
     //! \return Current voltage (only valid if valid parameter is set to true)
     F32 getCurrentVoltage(bool& valid);
 
-    //! Check for command loss and enter safe mode if timeout has expired
-    void commandLossCheck();
+    //! Check for command loss; on timeout enter safe mode (from NORMAL only) and stop the watchdog
+    void commandLossCheck(U32 commLossSeconds);
+
+    //! Mode thresholds as used at run time
+    struct ModeParameters {
+        F32 entryVoltage;     //!< SafeModeEntryVoltage (V)
+        F32 recoveryVoltage;  //!< SafeModeRecoveryVoltage (V)
+        U32 debounceSeconds;  //!< SafeModeDebounceSeconds
+        U32 commLossSeconds;  //!< COMM_LOSS_TIME seconds
+    };
+
+    //! FPP defaults of the mode parameters (sourced from ModeManager.fpp constants)
+    static ModeParameters defaultModeParameters();
+
+    //! Read the mode parameters; a group that breaks its bounds is reported and replaced by its defaults
+    ModeParameters getModeParameters();
 
     // ----------------------------------------------------------------------
     // Private enums and types
@@ -172,9 +192,8 @@ class ModeManager : public ModeManagerComponentBase {
     // Private member variables
     // ----------------------------------------------------------------------
 
-    SystemMode m_mode;                            //!< Current system mode
+    std::atomic<SystemMode> m_mode;               //!< Current system mode (atomic for lock-free getMode_handler reads)
     U32 m_safeModeEntryCount;                     //!< Counter for safe mode entries
-    U32 m_runCounter;                             //!< Counter for run handler calls (1Hz)
     Components::SafeModeReason m_safeModeReason;  //!< Current safe mode reason
     U32 m_safeModeVoltageCounter;                 //!< Counter for low voltage in NORMAL mode
     U32 m_recoveryVoltageCounter;                 //!< Counter for voltage recovery in SAFE_MODE
@@ -182,6 +201,8 @@ class ModeManager : public ModeManagerComponentBase {
     Os::Mutex m_commandLossMutex;  //!< Protects command loss state against concurrent access
     U32 m_commandLossCounter;      //!< Value of runCounter when last command was received
     bool m_commandLossDebounce;    //!< Prevents re-triggering safe mode entry while command loss persists
+
+    U32 m_voltageReadFailures;  //!< Ticks since boot whose voltage read failed (telemetered)
 
     // ----------------------------------------------------------------------
     // Constants

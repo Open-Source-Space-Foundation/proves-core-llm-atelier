@@ -45,6 +45,11 @@ TEST(Error, CooldownWaitsForCoilsOff) {
     tester.testCooldownWaitsForCoilsOff();
 }
 
+TEST(Error, CooldownSettlingStartsAfterCoilsOff) {
+    Components::DetumbleManagerTester tester;
+    tester.testCooldownSettlingStartsAfterCoilsOff();
+}
+
 TEST(Error, FailedStartIsReportedAndStopped) {
     Components::DetumbleManagerTester tester;
     tester.testFailedStartIsReportedAndStopped();
@@ -53,6 +58,26 @@ TEST(Error, FailedStartIsReportedAndStopped) {
 TEST(Error, MissedReadRestartsSampleSet) {
     Components::DetumbleManagerTester tester;
     tester.testMissedReadRestartsSampleSet();
+}
+
+TEST(Parameters, OverlongUsecondsCarryIntoSeconds) {
+    Components::DetumbleManagerTester tester;
+    tester.testOverlongUsecondsCarryIntoSeconds();
+}
+
+TEST(Parameters, DeadbandParamSetAnnouncesOnlyItself) {
+    Components::DetumbleManagerTester tester;
+    tester.testDeadbandParamSetAnnouncesOnlyItself();
+}
+
+TEST(Parameters, CoilParameterAppliesWithoutReboot) {
+    Components::DetumbleManagerTester tester;
+    tester.testCoilParameterAppliesWithoutReboot();
+}
+
+TEST(Nominal, StrategyIsTelemetered) {
+    Components::DetumbleManagerTester tester;
+    tester.testStrategyIsTelemetered();
 }
 
 int main(int argc, char** argv) {

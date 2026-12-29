@@ -26,8 +26,6 @@ Configure the PayloadCom component to a uart port to allow for sending and recei
 |---|---|
 |CommandForwardError|Component failed to send a message over UART|
 |CommandForwardSuccess|Component successfully sent a message over UART|
-|UartReceived|Component received UART data|
-|AckSent|Component Sent Acknowledgement (Used for message protocols)|
 
 ## Unit Tests
 Add unit test descriptions in the chart below

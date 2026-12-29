@@ -22,9 +22,9 @@ def test_sync_sequence_number(
     """Sync the authentication sequence number from the F' component to the framing plugin"""
     # Query the deframer on the link the upcoming traffic is validated by:
     # radio frames by the LoRa instance, UART frames by the UART instance.
-    # Each instance keeps an independent runtime counter (they only share the
-    # persistence file), so reading the wrong one regresses the GDS-side
-    # counter and the next few commands are rejected as replays.
+    # Each instance keeps an independent counter in its own files, so reading
+    # the wrong one regresses the GDS-side counter and the next few commands
+    # are rejected as replays.
     link = request.config.getoption("--sync-deframer", default=None)
     if link is None:
         link = (
