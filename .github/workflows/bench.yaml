@@ -100,11 +100,20 @@ jobs:
     needs: build
     runs-on:
       - integration
-    timeout-minutes: 30
+    timeout-minutes: 38
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Board state before flashing
+        # Powers the board on with the image the last job left; a board that never comes up on USB, or drops off
+        # again within 50 s, gets the full forensics reading. Never flashes or formats; never fails the job.
+        continue-on-error: true
+        timeout-minutes: 6
+        uses: ./.github/actions/board-forensics
+        with:
+          mode: start
 
       - name: Prepare integration runner
         uses: ./.github/actions/integration-prepare
@@ -117,6 +126,17 @@ jobs:
       - name: Run UART Integration Tests
         run: |
           make test-integration
+
+      - name: Board forensics on failure
+        # Before the filesystem format and before the supply goes off: SWD core samples, USB and kernel log,
+        # 90 s of supply current. Never fails the job.
+        if: failure()
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.github/actions/board-forensics
+        with:
+          mode: end
+          sample-s: "90"
 
       - name: Format Filesystem
         if: always()
@@ -281,6 +301,27 @@ jobs:
           path: yamcs.log
           retention-days: 7
 
+      - name: Board forensics on failure
+        # After a post-format failure (e.g. YAMCS round-trip) and before the supply goes off: captures
+        # board-forensics/end if the earlier step did not already run. Never fails the job.
+        if: failure()
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.github/actions/board-forensics
+        with:
+          mode: end
+          sample-s: "90"
+
+      - name: Upload board forensics
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: board-forensics-uart
+          path: board-forensics
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Power Off Satellite
         if: always()
         run: |
@@ -295,11 +336,20 @@ jobs:
     runs-on:
       - integration
       - integration-radio
-    timeout-minutes: 30
+    timeout-minutes: 38
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Board state before flashing
+        # Powers the board on with the image the last job left; a board that never comes up on USB, or drops off
+        # again within 50 s, gets the full forensics reading. Never flashes or formats; never fails the job.
+        continue-on-error: true
+        timeout-minutes: 6
+        uses: ./.github/actions/board-forensics
+        with:
+          mode: start
 
       - name: Prepare integration runner
         uses: ./.github/actions/integration-prepare
@@ -325,10 +375,11 @@ jobs:
           BOOTSTRAP_GDS_PID=$!
           echo $BOOTSTRAP_GDS_PID > server-bootstrap.pid
           sleep 5
-          # Sync against the LoRa deframer instance: the radio traffic that
-          # follows is validated by it, not by the UART instance this
-          # bootstrap link talks through.
-          make test-integration FILTER=sync_sequence_number PYTEST_ARGS=--sync-deframer=lora
+          # Each deframer keeps its own anti-replay counter. FORMAT goes over
+          # this UART link, so sync to the UART deframer; otherwise the UART
+          # counter left by the previous job rejects FORMAT as a replay. The
+          # LoRa sync happens after the power cycle below.
+          make test-integration FILTER=sync_sequence_number PYTEST_ARGS=--sync-deframer=uart
           make test-integration FILTER=format_filesystem
           kill $BOOTSTRAP_GDS_PID 2>/dev/null || true
           rm -f server-bootstrap.pid
@@ -419,6 +470,17 @@ jobs:
         run: |
           make test-integration FILTER="not sync_sequence_number and not format_filesystem and not uart_only" PYTEST_ARGS=--with-radio
 
+      - name: Board forensics on failure
+        # Before the filesystem format and before the supply goes off: SWD core samples, USB and kernel log,
+        # 90 s of supply current. Never fails the job.
+        if: failure()
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.github/actions/board-forensics
+        with:
+          mode: end
+          sample-s: "90"
+
       - name: Format Filesystem
         if: always()
         env:
@@ -448,6 +510,16 @@ jobs:
             !logs/**/*.xlsx
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Upload board forensics
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: board-forensics-radio
+          path: board-forensics
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Kill GDS & Power Off Satellite
         if: always()

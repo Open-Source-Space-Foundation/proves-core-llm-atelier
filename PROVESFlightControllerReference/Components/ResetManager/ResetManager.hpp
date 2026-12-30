@@ -24,6 +24,9 @@ class ResetManager final : public ResetManagerComponentBase {
     //! Destroy ResetManager object
     ~ResetManager();
 
+    //! Clear FatalHandler's quick-fault counter right before the JP6-open COLD_RESET fallback MCU reboot
+    void clearQuickFaultsForFallback();
+
   private:
     // ----------------------------------------------------------------------
     // Handler implementations for typed input ports
@@ -46,9 +49,17 @@ class ResetManager final : public ResetManagerComponentBase {
     // Handler implementations for commands
     // ----------------------------------------------------------------------
 
+    //! Handler implementation for command INJECT_FAULT
+    //!
+    //! Raise a fault on purpose; every kind must reboot the board into SYSTEM_FAULT safe mode
+    void INJECT_FAULT_cmdHandler(FwOpcodeType opCode,               //!< The opcode
+                                 U32 cmdSeq,                        //!< The command sequence number
+                                 const Components::FaultKind& kind  //!< The fault to raise
+                                 ) override;
+
     //! Handler implementation for command COLD_RESET
     //!
-    //! Command to initiate a cold reset
+    //! Command to power-cycle the board through the external watchdog
     void COLD_RESET_cmdHandler(FwOpcodeType opCode,  //!< The opcode
                                U32 cmdSeq            //!< The command sequence number
                                ) override;
@@ -71,8 +82,11 @@ class ResetManager final : public ResetManagerComponentBase {
     //! Handler for warm reset
     void handleWarmReset();
 
-    //! Signal every connected prepareForReboot port so components can persist state before the reboot
+    //! Signal ModeManager (clean shutdown) and every connected deframer (replay counter flush)
     void notifyPrepareForReboot();
+
+    //! Signal every connected TcSecurityDeframer to persist its anti-replay counter
+    void persistReplayCounters();
 };
 
 }  // namespace Components

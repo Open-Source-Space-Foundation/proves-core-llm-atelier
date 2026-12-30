@@ -3,11 +3,11 @@ module Components {
     passive component Burnwire {
 
         @ START_BURNWIRE turns on the burnwire
-        sync command START_BURNWIRE(
+        guarded command START_BURNWIRE(
         )
 
-        @ STOP_BURNWIRE turns on the burnwire
-        sync command STOP_BURNWIRE(
+        @ STOP_BURNWIRE turns off the burnwire
+        guarded command STOP_BURNWIRE(
         )
 
         event SetBurnwireState(burnwire_state: Fw.On) \
@@ -27,13 +27,13 @@ module Components {
             format "Burnwire Burned for {} Seconds"
 
         @ Port getting start signal
-        sync input port burnStart: Fw.Signal
+        guarded input port burnStart: Fw.Signal
 
         @ Port getting stop signal
-        sync input port burnStop: Fw.Signal
+        guarded input port burnStop: Fw.Signal
 
         @ Input Port to get the rate group
-        sync input port schedIn: Svc.Sched
+        guarded input port schedIn: Svc.Sched
 
         @ Port sending calls to the GPIO driver to stop and start the burnwire
         output port gpioSet: [2] Drv.GpioWrite

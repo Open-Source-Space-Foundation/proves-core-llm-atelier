@@ -3,11 +3,11 @@
         {
             "binaryDir": "${sourceDir}/build-fprime-automatic-zephyr",
             "cacheVariables": {
-                "BOARD": "proves_flight_control_board_v5c/rp2350a/m33",
-                "CMAKE_BUILD_TYPE": "Release",
+                "BOARD": "proves_flight_control_board_v5e/rp2350a/m33",
                 "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
             },
-            "description": "F\u00b4 release build using local fprime-venv",
+            "description":
+                "F\u00b4 flight build using local fprime-venv (no CMAKE_BUILD_TYPE: Release adds NDEBUG, which disables FW_ASSERT)",
             "displayName": "F\u00b4 FPrime Zephyr PROVES",
             "environment": {
                 "PATH": "$env{VIRTUAL_ENV}/bin:$penv{PATH}",

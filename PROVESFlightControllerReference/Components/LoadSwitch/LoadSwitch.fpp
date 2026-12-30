@@ -1,5 +1,4 @@
 module Components {
-    port loadSwitchStateGet -> Fw.On
     port loadSwitchStateChanged($state: Fw.On) -> Fw.Success
 }
 
@@ -24,6 +23,14 @@ module Components {
 
         @ Event for outputting current load switch state
         event IsOn($state: Fw.On) severity activity low format "Current load switch state: {}"
+
+        @ The GPIO driver could not read the switch state. TURN_ON and TURN_OFF drive the pin whatever the read says
+        event StateReadFailed($status: Drv.GpioStatus) severity warning high format "Load switch state read failed: {}"
+
+        @ The GPIO driver could not drive the switch to the requested state
+        event StateWriteFailed($state: Fw.On, $status: Drv.GpioStatus) \
+            severity warning high \
+            format "Load switch could not be set {}: {}"
 
         @ Port sending calls to the GPIO driver
         output port gpioSet: Drv.GpioWrite

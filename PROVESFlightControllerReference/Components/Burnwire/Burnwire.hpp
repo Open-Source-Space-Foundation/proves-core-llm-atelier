@@ -6,8 +6,6 @@
 #ifndef Components_Burnwire_HPP
 #define Components_Burnwire_HPP
 
-#include <atomic>
-
 #include "PROVESFlightControllerReference/Components/Burnwire/BurnwireComponentAc.hpp"
 
 namespace Components {
@@ -61,9 +59,10 @@ class Burnwire final : public BurnwireComponentBase {
     //! Handler implementation for command STOP_BURNWIRE
     void STOP_BURNWIRE_cmdHandler(FwOpcodeType opCode, U32 cmdSeq) override;
 
-    Fw::On m_state = Fw::On::OFF;      // keeps track if burnwire is on or off
-    std::atomic<U32> m_safetyCounter;  // makes this an atomic variable (so its set only in one command),
-                                       // you read and write half the value bc a corrupted read could be dangerouts
+    // Commands run on the command dispatcher thread and schedIn on the 1 Hz rate group, so every handler is
+    // guarded: a tick must never see a half-finished start or stop.
+    Fw::On m_state = Fw::On::OFF;
+    U32 m_safetyCounter = 0;
 };
 
 }  // namespace Components

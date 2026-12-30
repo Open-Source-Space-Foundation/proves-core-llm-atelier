@@ -291,8 +291,9 @@ void ModeManager ::loadState() {
                     // Log that we're restoring safe mode (not entering it fresh)
                     Fw::LogStringArg reasonStr("State restored from persistent storage");
                     this->log_WARNING_HI_EnteringSafeMode(reasonStr);
-                } else {
-                    // NORMAL mode - ensure components are turned on
+                } else if (!unintendedReboot) {
+                    // NORMAL mode - power the faces. An unintended reboot skips this: it enters safe mode below,
+                    // and the faces stay off instead of switching on and straight back off.
                     this->turnOnComponents();
                 }
             } else {

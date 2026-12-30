@@ -7,16 +7,15 @@ a torn record resumes ahead instead of at 0, and an out-of-range SEQ_NUM_WINDOW 
 
 import struct
 import tempfile
-from datetime import datetime
 from pathlib import Path
 
 import pytest
 from common import (
     cmdDispatch,
     proves_send_and_assert_command,
+    reset_and_await_boot,
     write_next_sequence_number,
 )
-from fprime_gds.common.models.serialize.time_type import TimeType
 from fprime_gds.common.testing_fw.api import IntegrationTestAPI
 
 # Corrupting a file and cold-resetting must not run over the radio, where a lost
@@ -25,7 +24,6 @@ pytestmark = [pytest.mark.uart_only]
 
 uartDeframer = "ComCcsdsUart.tcSecurityDeframer"
 loraDeframer = "ComCcsdsLora.tcSecurityDeframer"
-resetManager = "ReferenceDeployment.resetManager"
 DEFAULT_WINDOW = 50000
 # SequenceStore::kMinRestoreMargin: a restore from a backup jumps at least this far
 RESTORE_MARGIN = 1 << 20
@@ -56,17 +54,6 @@ def get_seq_num(fprime_test_api: IntegrationTestAPI, deframer: str) -> int:
     )
 
 
-def cold_reset(fprime_test_api: IntegrationTestAPI) -> TimeType:
-    start = TimeType().set_datetime(
-        datetime.now(), time_base=TimeType.TimeBase("TB_DONT_CARE")
-    )
-    fprime_test_api.send_command(f"{resetManager}.COLD_RESET")
-    fprime_test_api.assert_event(
-        "CdhCore.version.FrameworkVersion", start=start, timeout=15
-    )
-    return start
-
-
 def test_01_torn_record_resumes_one_margin_ahead(
     fprime_test_api: IntegrationTestAPI, start_gds
 ):
@@ -81,7 +68,7 @@ def test_01_torn_record_resumes_one_margin_ahead(
         )
         uplink_bytes(fprime_test_api, b"\x00\x01\x02", "//sequence_number_lora.1")
 
-        start = cold_reset(fprime_test_api)
+        start = reset_and_await_boot(fprime_test_api, "WARM_RESET", timeout=15)
 
         restored = fprime_test_api.assert_event(
             f"{loraDeframer}.SequenceNumberRestoredAhead", start=start, timeout=15

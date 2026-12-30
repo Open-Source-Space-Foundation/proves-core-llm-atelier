@@ -307,6 +307,7 @@ module ReferenceDeployment {
       #rateGroup1Hz.RateGroupMemberOut[21] -> ComCcsdsSband.tcSecurityDeframer.run
       rateGroup1Hz.RateGroupMemberOut[22] -> Update.deltaPatcher.run
       rateGroup1Hz.RateGroupMemberOut[23] -> lora.run
+      rateGroup1Hz.RateGroupMemberOut[24] -> rtcManager.run
 
     }
 
@@ -478,11 +479,9 @@ module ReferenceDeployment {
       # Clean shutdown notification from ResetManager and Watchdog: ModeManager records the
       # intentional reboot; the TcSecurityDeframer instances flush the anti-replay sequence number
       # so the frame that commanded the reboot cannot be replayed after it. Enabling the S-band
-      # lines also requires widening both prepareForReboot output arrays from [3] to [4].
-      resetManager.prepareForReboot[0] -> modeManager.prepareForReboot
-      resetManager.prepareForReboot[1] -> ComCcsdsUart.tcSecurityDeframer.prepareForReboot
-      resetManager.prepareForReboot[2] -> ComCcsdsLora.tcSecurityDeframer.prepareForReboot
-      #resetManager.prepareForReboot[3] -> ComCcsdsSband.tcSecurityDeframer.prepareForReboot
+      # lines also requires widening watchdog.prepareForReboot from [3] to [4] and
+      # resetManager.persistReplayCounter from [2] to [3].
+      resetManager.markCleanShutdown -> modeManager.prepareForReboot
       watchdog.prepareForReboot[0] -> modeManager.prepareForReboot
       watchdog.prepareForReboot[1] -> ComCcsdsUart.tcSecurityDeframer.prepareForReboot
       watchdog.prepareForReboot[2] -> ComCcsdsLora.tcSecurityDeframer.prepareForReboot
@@ -500,15 +499,14 @@ module ReferenceDeployment {
       # This ordering ensures that software indices correspond to the hardware arrangement for easier maintenance and debugging.
       # face4 = index 0, face0 = index 1, face1 = index 2, face2 = index 3
       # face3 = index 4, face5 = index 5, payloadPower = index 6, payloadBattery = index 7
-      # TODO(ALLTEAMS): Configure the faces you want to automatically turn on
-      # modeManager.loadSwitchTurnOn[0] -> face4LoadSwitch.turnOn
-      # modeManager.loadSwitchTurnOn[1] -> face0LoadSwitch.turnOn
-      # modeManager.loadSwitchTurnOn[2] -> face1LoadSwitch.turnOn
-      # modeManager.loadSwitchTurnOn[3] -> face2LoadSwitch.turnOn
-      # modeManager.loadSwitchTurnOn[4] -> face3LoadSwitch.turnOn
-      # modeManager.loadSwitchTurnOn[5] -> face5LoadSwitch.turnOn
-      # modeManager.loadSwitchTurnOn[6] -> payloadPowerLoadSwitch.turnOn
-      # modeManager.loadSwitchTurnOn[7] -> payloadBatteryLoadSwitch.turnOn
+      # Safe-mode exit and a NORMAL boot power the six faces (MM0006). ModeManager has no turn-on port for the
+      # payload switches, so payloads stay off until they are commanded.
+      modeManager.loadSwitchTurnOn[0] -> face4LoadSwitch.turnOn
+      modeManager.loadSwitchTurnOn[1] -> face0LoadSwitch.turnOn
+      modeManager.loadSwitchTurnOn[2] -> face1LoadSwitch.turnOn
+      modeManager.loadSwitchTurnOn[3] -> face2LoadSwitch.turnOn
+      modeManager.loadSwitchTurnOn[4] -> face3LoadSwitch.turnOn
+      modeManager.loadSwitchTurnOn[5] -> face5LoadSwitch.turnOn
 
       modeManager.loadSwitchTurnOff[0] -> face4LoadSwitch.turnOff
       modeManager.loadSwitchTurnOff[1] -> face0LoadSwitch.turnOff
@@ -521,9 +519,15 @@ module ReferenceDeployment {
 
     }
 
-    connections FatalHandler {
-      CdhCore.fatalHandler.stopWatchdog -> watchdog.stop
-
+    connections ResetManager {
+      # COLD_RESET stops feeding the external watchdog so it power-cycles the board
+      resetManager.stopWatchdog -> watchdog.stop
+      resetManager.clearQuickFaults -> CdhCore.fatalHandler.clearQuickFaults
+      resetManager.deferFaultReboot -> CdhCore.fatalHandler.deferFaultReboot
+      # Flush anti-replay counters before commanded resets and INJECT_FAULT
+      resetManager.persistReplayCounter[0] -> ComCcsdsUart.tcSecurityDeframer.prepareForReboot
+      resetManager.persistReplayCounter[1] -> ComCcsdsLora.tcSecurityDeframer.prepareForReboot
+      #resetManager.persistReplayCounter[2] -> ComCcsdsSband.tcSecurityDeframer.prepareForReboot
     }
 
   }

@@ -1,0 +1,26 @@
+name: Board Forensics
+description: Capture non-destructive USB, kernel, SWD, and PSU current forensics from a bench board.
+
+inputs:
+  mode:
+    description: "'start' (before flashing) or 'end' (on job failure)"
+    required: true
+  sample-s:
+    description: "Supply current sample duration in seconds (used in 'end' mode)"
+    required: false
+    default: "90"
+
+runs:
+  using: composite
+  steps:
+    - name: Run board forensics
+      shell: bash
+      env:
+        FORENSICS_MODE: ${{ inputs.mode }}
+        FORENSICS_SAMPLE_S: ${{ inputs.sample-s }}
+      run: |
+        if [ "$FORENSICS_MODE" = "start" ]; then
+          timeout -k 10 300 ./tools/ci/board-forensics.sh start
+        else
+          [ -d board-forensics/end ] || timeout -k 10 260 ./tools/ci/board-forensics.sh end "$FORENSICS_SAMPLE_S"
+        fi

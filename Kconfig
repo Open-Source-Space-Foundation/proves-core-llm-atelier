@@ -19,6 +19,20 @@ config FPRIME
 	help
 	  This option enables support for the F' library
 
+config PROVES_SUPPRESSED_FATAL_REBOOT_S
+	int "Seconds a suppressed FATAL waits before rebooting"
+	default 900
+	help
+	  After three quick fault reboots, FatalHandler does not reboot at once on a FATAL event: the board stays
+	  up so the ground can get in, and reboots after this many seconds in case the fault left a thread hung.
+
+config PROVES_FAULT_INJECTION
+	bool "ResetManager.INJECT_FAULT crashes the board on purpose"
+	help
+	  Lets ResetManager.INJECT_FAULT raise a FATAL, a failed assert, a kernel panic or a stack overflow, so
+	  tests can prove that every fault path reboots the board. Off in flight builds, where the command only
+	  answers FaultInjectionDisabled. The native_sim board turns it on.
+
 config APP_WIPE_STORAGE
 	bool "Option to clear the flash area before mounting"
 	help
