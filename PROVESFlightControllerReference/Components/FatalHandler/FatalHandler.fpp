@@ -6,8 +6,13 @@ module Components {
     @ FATAL event receive port
     sync input port FatalReceive: Svc.FatalEvent
 
-    @ Clears the fault reboot count. ResetManager signals it before a commanded reset
+    @ Clears the fault reboot count and stops fault timers. ResetManager signals it before WARM_RESET
+    @ and right before the COLD_RESET fallback MCU reboot (JP6 open)
     sync input port clearQuickFaults: Fw.Signal
+
+    @ Stops fault timers and defers FATAL reboots while a COLD_RESET power cycle is counting down,
+    @ without clearing the scratch count early
+    sync input port deferFaultReboot: Fw.Signal
 
     @ A FATAL event came after QUICK_FAULT_LIMIT fault reboots, none followed by 10 minutes without a fault. The
     @ board stays up, in the SYSTEM_FAULT safe mode those reboots entered, so the ground can get in, and reboots

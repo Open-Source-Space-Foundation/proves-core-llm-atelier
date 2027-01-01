@@ -7,15 +7,14 @@ category: Hardware
 
 ## Overview
 
-The `LoadSwitch` component is an active F' component that controls a single load switch output
-through the `gpioSet` output port (connected to the platform's GPIO driver). It exposes two
-async commands to turn the switch on and off, telemetry reporting the current state. It also provides ports to control the switch and notify other components of state changes.
+The `LoadSwitch` component is a passive F' component with guarded handlers that controls a single load switch output through the `gpioSet` output port (connected to the platform's GPIO driver). It exposes guarded commands to turn the switch on, turn it off, and query its GPIO state, plus telemetry and ports to control the switch and notify downstream sensor managers of state changes.
 
 ## Responsibility
 
 - Control the power rail for a connected peripheral by asserting/deasserting a GPIO.
-- Report state changes via an event and telemetry channel.
-- Provide an interface for other components to control the switch and subscribe to state changes.
+- Always drive the GPIO pin on `TURN_ON`/`TURN_OFF` (`turnOn`/`turnOff`), even when reading back the pin fails or a driver misreports `LOW` with `OP_OK`.
+- Track the last successfully commanded state (`m_stateKnown`, `m_lastState`) so an `OFF` transition still notifies subscribers and updates telemetry/events even on a misread-LOW GPIO read failure.
+- Report state changes via events and telemetry channels.
 
 ## Class Diagram
 
@@ -30,8 +29,11 @@ classDiagram
             + ~LoadSwitch()
             - TURN_ON_cmdHandler(FwOpcodeType opCode, U32 cmdSeq): void
             - TURN_OFF_cmdHandler(FwOpcodeType opCode, U32 cmdSeq): void
+            - GET_IS_ON_cmdHandler(FwOpcodeType opCode, U32 cmdSeq): void
             - turnOn_handler(FwIndexType portNum): void
             - turnOff_handler(FwIndexType portNum): void
+            - m_stateKnown: bool
+            - m_lastState: Fw::On
         }
     }
     LoadSwitchComponentBase <|-- LoadSwitch : inherits
@@ -41,53 +43,56 @@ classDiagram
 
 ### Commands
 
-| Name     | Description                        | Implementation notes                                                                                                                         |
-| -------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| TURN_ON  | Turn on the associated power rail  | `TURN_ON_cmdHandler` sets the gpio via `gpioSet_out(0, Fw::Logic::HIGH)`, emits `StatusChanged` (ON), updates `IsOn` telemetry, replies OK.  |
-| TURN_OFF | Turn off the associated power rail | `TURN_OFF_cmdHandler` sets the gpio via `gpioSet_out(0, Fw::Logic::LOW)`, emits `StatusChanged` (OFF), updates `IsOn` telemetry, replies OK. |
+| Name | Kind | Description | Implementation notes |
+| --- | --- | --- | --- |
+| `TURN_ON` | guarded | Turn on the associated power rail | Drives `gpioSet_out(0, HIGH)`, then notifies `loadSwitchStateChanged(ON)`, emits `StatusChanged(ON)` and `IsOn(ON)` if state changed; replies `EXECUTION_ERROR` on write failure. |
+| `TURN_OFF` | guarded | Turn off the associated power rail | Notifies `loadSwitchStateChanged(OFF)` (if state changed), then drives `gpioSet_out(0, LOW)`, emits `StatusChanged(OFF)` and `IsOn(OFF)`; replies `EXECUTION_ERROR` on write failure. |
+| `GET_IS_ON` | guarded | Query the current GPIO state | Reads `gpioGet_out(0)` and emits `IsOn(state)`, or emits `StateReadFailed` and replies `EXECUTION_ERROR` on read failure. |
 
 ### Telemetry
 
 | Name | Type | Description |
-|---|---:|---|
-| IsOn | Fw.On | Current power state; written after commands. Note: Reports ON only after a stabilization delay (default 1s) following the turn-on command. |
+|---|---|---|
+| `IsOn` | `Fw.On` | Last transitioned power state; written when `setLoadSwitchState` detects a state change. |
 
 ### Events
 
-| Name          | Severity      |  ID | Format                            |
-| ------------- | ------------- | --: | --------------------------------- |
-| StatusChanged | activity high |   1 | "Load switch state changed to {}" |
-
-The component logs the `StatusChanged` event whenever the switch transitions due to a command.
+| Name | Severity | ID | Format |
+| --- | --- | --: | --- |
+| `StatusChanged` | `ACTIVITY_HI` | 1 | `"Load switch state changed to {}"` |
+| `IsOn` | `ACTIVITY_LO` | 2 | `"Current load switch state: {}"` |
+| `StateReadFailed` | `WARNING_HI` | 3 | `"Load switch state read failed: {}"` |
+| `StateWriteFailed` | `WARNING_HI` | 4 | `"Load switch could not be set {}: {}"` |
 
 ### Ports
 
 | Port name | Direction | Port type | Notes |
 |---|---|---|---|
-| gpioSet | output | Drv.GpioWrite | Used to write the physical GPIO. Implementation always uses index 0 (`gpioSet_out(0, ...)`). |
-| gpioGet | output | Drv.GpioRead | Used to read the physical GPIO state. |
-| turnOn | input (guarded) | Fw.Signal | Turns on the load switch. |
-| turnOff | input (guarded) | Fw.Signal | Turns off the load switch. |
-| loadSwitchStateChanged | output | loadSwitchStateChanged | Notifies connected components when the load switch state changes |
+| `gpioSet` | output | `Drv.GpioWrite` | Drives the physical GPIO (always index 0). |
+| `gpioGet` | output | `Drv.GpioRead` | Reads the physical GPIO state (always index 0). |
+| `turnOn` | input (guarded) | `Fw.Signal` | Turns on the load switch (called by ModeManager for faces). |
+| `turnOff` | input (guarded) | `Fw.Signal` | Turns off the load switch (called by ModeManager on safe mode). |
+| `loadSwitchStateChanged` | output `[3]` | `loadSwitchStateChanged` | Notifies connected sensor managers when the switch state changes. |
 
-On ON, the component sets the GPIO high and then calls `loadSwitchStateChanged`. On OFF, it calls `loadSwitchStateChanged` first and sets the GPIO low after all calls return. The downstream managers use guarded ports, so an OFF waits for an in-flight I2C transfer on that face to finish before power is removed. This prevents a power cut mid-transfer, which can hold I2C0 SDA low (issue #540).
+On `ON`, the component drives the GPIO high before calling `loadSwitchStateChanged`. On `OFF`, it calls `loadSwitchStateChanged` before driving the GPIO low. Because downstream face sensor managers use guarded handlers, `OFF` waits for any in-flight I2C transfer on that face to finish before power is removed (preventing a mid-transfer power cut from holding I2C0 SDA low, issue #540). Because `ZephyrGpioDriver::gpioRead` can return `OP_OK` with `LOW` on an I2C expander read failure, `LoadSwitch` unconditionally drives the pin and considers the state changing whenever the read fails, the read disagrees with the requested state, or `m_stateKnown && m_lastState != state`.
 
 ## Requirements
 
 | Name | Description | Validation |
 |---|---|---|
-| Control via Command | The component shall allow turning the load switch on and off via ground commands `TURN_ON` and `TURN_OFF`. | Integration test |
-| Control via Port | The component shall allow turning the load switch on and off via input ports `turnOn` and `turnOff`. | Verify `turnOn` and `turnOff` port calls change the GPIO state and telemetry. |
-| State Telemetry | The component shall report the current state of the load switch via the `IsOn` telemetry channel. | Integration test |
-| State Event | The component shall emit a `StatusChanged` event when the load switch state changes. | Verify `StatusChanged` event is emitted upon state transitions. |
-| State Notification | The component shall notify connected components of state changes via the `loadSwitchStateChanged` port. | Downstream component testing |
-| GPIO Control | The component shall control the physical GPIO pin corresponding to the load switch using the `gpioSet` port. | Downstream component testing |
+| Control via Command | The component shall allow turning the load switch on and off and querying its state via `TURN_ON`, `TURN_OFF`, and `GET_IS_ON`. | Integration test & Component UT |
+| Control via Port | The component shall allow turning the load switch on and off via guarded input ports `turnOn` and `turnOff`. | Component UT |
+| State Telemetry | The component shall report transitions via the `IsOn` telemetry channel. | Integration test & Component UT |
+| State Event | The component shall emit `StatusChanged` on state transitions and `StateReadFailed`/`StateWriteFailed` on GPIO errors. | Component UT |
+| State Notification | The component shall notify connected components via `loadSwitchStateChanged`, including when a misread-LOW read occurs during `OFF`. | Component UT (`LoadSwitchTester`) |
+| GPIO Control | The component shall drive the physical GPIO pin unconditionally via `gpioSet`. | Component UT |
 
 ## Change Log
 
-| Date       | Description                                                                                                            |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------- |
-| 10-22-2025 | Sarah, Kevin, and MoMata's first commit                                                                                |
-| 11-07-2025 | Updated SDD to match implementation in `LoadSwitch.cpp/.hpp/.fpp` (commands, telemetry, event, ports, reset behavior). |
-| 11-30-2025 | Removed Reset capability. Added `loadSwitchStateChanged` output port for state notifications. |
+| Date | Description |
+| --- | --- |
+| 10-22-2025 | Sarah, Kevin, and MoMata's first commit |
+| 11-07-2025 | Updated SDD to match implementation in `LoadSwitch.cpp/.hpp/.fpp`. |
+| 11-30-2025 | Removed Reset capability. Added `loadSwitchStateChanged` output port. |
 | 10-04-2026 | On OFF, notify downstream components before the GPIO is set low. |
+| 12-28-2026 | Documented passive/guarded interface, `GET_IS_ON`, GPIO error events, unconditional drive, and commanded-state tracking for misread-LOW OFF. |

@@ -10,7 +10,7 @@ The RTC Manager component supplies spacecraft time from the Real Time Clock (RTC
 > [!IMPORTANT]
 > The code executed by the RTC Manager’s `timeGetPort` must never call into the eventing system. The timeGetPort is invoked frequently across F Prime and is used by the eventing system itself, any handler code must not use event ports, commands, or telemetry — doing so can cause deadlocks. Log any errors from the `timeGetPort` handler to the console with throttling to prevent flooding and do not allow those errors to cause the handler to fail. If the time offset was never seeded, the component must fall back to returning a monotonic uptime.
 >
-> The RTC update and alarm callbacks run on the Zephyr system workqueue thread, whose stack is 1 KiB. An event's text formatting does not fit on it (B20: a `TimeStepped` event overflowed it on the bench). So the callbacks emit nothing: they record what they saw under the spinlock, and the `run` port, on the 1 Hz rate group, emits the events, telemetry and `alarmTriggered` calls.
+> The RTC update and alarm callbacks run on the Zephyr system workqueue thread (Zephyr defaults to 1 KiB, which `prj.conf` raises to 4096 B for the LoRa uplink chain; B20 saw a `TimeStepped` event overflow the 1 KiB default on the bench). Callbacks still emit nothing so they stay stack-light: they record what they saw into `CallbackReport` under the spinlock, and the `run` port on the 1 Hz rate group drains that report and emits the events, telemetry and `alarmTriggered` calls.
 
 ### Typical Usage
 
@@ -359,7 +359,7 @@ sequenceDiagram
 
 ### RTC Update Callback
 
-The RV3028 asserts `~INT` at each RTC second edge. The Zephyr driver calls the update callback on the system workqueue thread.
+The RV3028 asserts `~INT` at each RTC second edge. The Zephyr driver calls `update_callback_t()` on the system workqueue thread, which updates `TimeDiscipline` and records outcomes in `CallbackReport` under the spinlock. The 1 Hz `run` handler then drains `CallbackReport` and emits events and telemetry.
 
 ```mermaid
 sequenceDiagram
@@ -367,6 +367,7 @@ sequenceDiagram
     participant Zephyr RTC Driver
     participant RTC Manager
     participant Time Discipline
+    participant Rate Group 1Hz
     participant Telemetry
     participant Event Log
 
@@ -376,29 +377,19 @@ sequenceDiagram
     RTC Manager->>RTC Manager: uptime_us = uptimeUs()
     RTC Manager->>RTC Sensor: readRtcSeconds() — rtc_get_time() + timeutil_timegm()
     alt RTC has no time since power loss (-ENODATA)
-        RTC Manager->>Event Log: RtcTimeNotSet (throttle 1)
-        Note over RTC Manager: Return. Not counted as a fault
+        RTC Manager->>RTC Manager: Lock spinlock, record timeNotSet in CallbackReport, unlock
     else Read fails, or RTC seconds outside years 2000 to 2099
-        RTC Manager->>Telemetry: tlmWrite_DisciplineReadFaults(count)
-        RTC Manager->>Event Log: DisciplineReadFailed(rc) or DisciplineSampleImplausible(rtc_s)
-        Note over RTC Manager: Return. Time offset does not change
+        RTC Manager->>RTC Manager: Lock spinlock, increment readFaults and record fault in CallbackReport, unlock
     else Read succeeds
-        RTC Manager->>Event Log: RtcTimeNotSet_ThrottleClear()
         RTC Manager->>RTC Manager: Lock spinlock
         RTC Manager->>Time Discipline: correct(rtc_s, uptime_us)
         Time Discipline-->>RTC Manager: CorrectionResult
-        RTC Manager->>RTC Manager: Unlock spinlock
-        alt IGNORED
-            Note over RTC Manager: No telemetry, no event
-        else REJECTED
-            RTC Manager->>Telemetry: tlmWrite_DisciplineRejects(count)
-        else APPLIED
-            RTC Manager->>Telemetry: tlmWrite_TimeCorrectionUs(correction_us)
-        else STEPPED
-            RTC Manager->>Telemetry: tlmWrite_TimeCorrectionUs(correction_us)
-            RTC Manager->>Event Log: log_WARNING_LO_TimeStepped(correction_us)
-        end
+        RTC Manager->>RTC Manager: Record clearTimeNotSet and result in CallbackReport, unlock
     end
+    Rate Group 1Hz->>RTC Manager: run_handler()
+    RTC Manager->>RTC Manager: Lock spinlock, copy and clear CallbackReport, unlock
+    RTC Manager->>Telemetry: Emit pending DisciplineReadFaults / DisciplineRejects / TimeCorrectionUs
+    RTC Manager->>Event Log: Emit pending RtcTimeNotSet / DisciplineReadFailed / DisciplineSampleImplausible / TimeStepped
 ```
 
 ### `parameterUpdated`
@@ -599,13 +590,14 @@ sequenceDiagram
 
 ### Alarm Trigger
 
-The alarm triggers through the `~INT` falling edge. No command is in the path.
+The alarm triggers through the `~INT` falling edge. No command is in the path. `alarm_callback_t()` records the trigger in `CallbackReport` under the spinlock and disarms the hardware; `run_handler()` emits `AlarmTriggered` and notifies downstream components on the next 1 Hz tick.
 
 ```mermaid
 sequenceDiagram
     participant RTC Sensor
     participant Zephyr RTC Driver
     participant RTC Manager
+    participant Rate Group 1Hz
     participant Event Log
     participant Downstream Components
 
@@ -614,13 +606,16 @@ sequenceDiagram
     Zephyr RTC Driver->>Zephyr RTC Driver: Submit work to system workqueue
     Zephyr RTC Driver->>RTC Sensor: Read status, clear AF
     Zephyr RTC Driver->>RTC Manager: alarm_callback_t(dev, id)
-    RTC Manager->>Event Log: Emit AlarmTriggered event (with ID)
-    RTC Manager->>Downstream Components: alarmTriggered port
+    RTC Manager->>RTC Manager: Lock spinlock, record alarmTriggered in CallbackReport, unlock
     RTC Manager->>Zephyr RTC Driver: Unregister callback via rtc_alarm_set_callback(dev, 0, NULL, NULL)
     Zephyr RTC Driver->>RTC Sensor: Disable alarm interrupt (AIE)
     RTC Manager->>Zephyr RTC Driver: Set alarm mask to 0 via rtc_alarm_set_time()
     RTC Manager->>Zephyr RTC Driver: Clear stale alarm flag via rtc_alarm_is_pending()
     Zephyr RTC Driver->>RTC Sensor: Read status, clear AF
+    Rate Group 1Hz->>RTC Manager: run_handler()
+    RTC Manager->>RTC Manager: Lock spinlock, copy and clear CallbackReport, unlock
+    RTC Manager->>Event Log: Emit AlarmTriggered (and AlarmHardwareError if disarm failed)
+    RTC Manager->>Downstream Components: alarmTriggered port
 ```
 
 ### `configure()`

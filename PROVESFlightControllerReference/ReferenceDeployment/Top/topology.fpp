@@ -487,11 +487,9 @@ module ReferenceDeployment {
       # Clean shutdown notification from ResetManager and Watchdog: ModeManager records the
       # intentional reboot; the TcSecurityDeframer instances flush the anti-replay sequence number
       # so the frame that commanded the reboot cannot be replayed after it. Enabling the S-band
-      # lines also requires widening both prepareForReboot output arrays from [3] to [4].
-      resetManager.prepareForReboot[0] -> modeManager.prepareForReboot
-      resetManager.prepareForReboot[1] -> ComCcsdsUart.tcSecurityDeframer.prepareForReboot
-      resetManager.prepareForReboot[2] -> ComCcsdsLora.tcSecurityDeframer.prepareForReboot
-      #resetManager.prepareForReboot[3] -> ComCcsdsSband.tcSecurityDeframer.prepareForReboot
+      # lines also requires widening watchdog.prepareForReboot from [3] to [4] and
+      # resetManager.persistReplayCounter from [2] to [3].
+      resetManager.markCleanShutdown -> modeManager.prepareForReboot
       watchdog.prepareForReboot[0] -> modeManager.prepareForReboot
       watchdog.prepareForReboot[1] -> ComCcsdsUart.tcSecurityDeframer.prepareForReboot
       watchdog.prepareForReboot[2] -> ComCcsdsLora.tcSecurityDeframer.prepareForReboot
@@ -533,9 +531,11 @@ module ReferenceDeployment {
       # COLD_RESET stops feeding the external watchdog so it power-cycles the board
       resetManager.stopWatchdog -> watchdog.stop
       resetManager.clearQuickFaults -> CdhCore.fatalHandler.clearQuickFaults
-      # INJECT_FAULT persists the anti-replay counters first, without marking a clean shutdown
+      resetManager.deferFaultReboot -> CdhCore.fatalHandler.deferFaultReboot
+      # Flush anti-replay counters before commanded resets and INJECT_FAULT
       resetManager.persistReplayCounter[0] -> ComCcsdsUart.tcSecurityDeframer.prepareForReboot
       resetManager.persistReplayCounter[1] -> ComCcsdsLora.tcSecurityDeframer.prepareForReboot
+      #resetManager.persistReplayCounter[2] -> ComCcsdsSband.tcSecurityDeframer.prepareForReboot
     }
 
   }

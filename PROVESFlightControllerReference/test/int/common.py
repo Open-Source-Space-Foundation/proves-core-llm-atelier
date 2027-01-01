@@ -5,22 +5,47 @@ This module provides a functions and constants shared by
 integration tests for PROVES microcontroller hardware.
 """
 
+import logging
 import os
 import random
+import shutil
+import tempfile
 import time
+import warnings
 from collections.abc import Callable, Iterable
 from functools import reduce
 
+from fprime_gds.common.data_types.event_data import EventData
+from fprime_gds.common.files.helpers import FileStates
 from fprime_gds.common.testing_fw.api import IntegrationTestAPI
 from fprime_gds.common.testing_fw.predicates import event_predicate
 
+logger = logging.getLogger(__name__)
+
 # Fibonacci backoff base values (seconds) indexed by attempt number (0-based).
-# Used by proves_send_and_assert_command to spread retries across time and
-# reduce half-duplex collisions on the LoRa radio link.  Exported so that
-# test modules with their own outer retry loops can reference the same sequence.
+# Used by proves_send_and_assert_command and conftest radio bring-up to spread
+# retries across time and reduce half-duplex collisions on the LoRa radio link.
 FIB_BACKOFF = [1, 1, 2, 3, 5, 8, 13]
 
 cmdDispatch = "CdhCore.cmdDisp"
+UPDATER = "Update.updater"
+WORKER = "Update.worker"
+FILE_MANAGER = "FileHandling.fileManager"
+MODE_MANAGER = "ReferenceDeployment.modeManager"
+RESET_MANAGER = "ReferenceDeployment.resetManager"
+VERSION = "CdhCore.version"
+
+MODE_SAFE_MODE = "SAFE_MODE"
+MODE_NORMAL = "NORMAL"
+
+_DISPATCHED_EVENT = "CdhCore.cmdDisp.OpCodeDispatched"
+_UPLINK_GAP_EVENT = "apidManager.UnexpectedSequenceCount"
+_SEQUENCE_COUNT_MODULUS = 16384  # 14-bit CCSDS space packet sequence count
+
+UPDATE_TIMEOUT_S = 180
+PREPARE_TIMEOUT_S = 60
+# Larger chunks overflow the 248B TC frame and every DATA packet is silently dropped.
+MAX_UPLINK_CHUNK = 204
 
 # Raised to 5 by conftest when --with-radio is set; radio link is slower and
 # lossier than UART so the wider retry budget absorbs transient packet drops.
@@ -170,6 +195,174 @@ def proves_send_and_assert_command(
             # downlink.  Retrying immediately can repeatedly collide with the
             # same downlink burst.  Spreading retries across Fibonacci-scaled
             # intervals with random jitter reduces collision probability.
-            base = FIB_BACKOFF[min(attempt, len(FIB_BACKOFF) - 1)]
-            delay = base * random.uniform(0.5, 1.5)
-            time.sleep(delay)
+            fib_backoff_sleep(attempt)
+
+
+def fib_backoff_sleep(attempt: int) -> None:
+    """Sleep for a Fibonacci-scaled interval with +/-50% jitter to avoid LoRa collisions."""
+    base = FIB_BACKOFF[min(attempt, len(FIB_BACKOFF) - 1)]
+    time.sleep(base * random.uniform(0.5, 1.5))
+
+
+def _events_since(api: IntegrationTestAPI, start: int, name_suffix: str):
+    history = api.get_event_test_history().retrieve(start)
+    return [
+        e for e in history if e.get_template().get_full_name().endswith(name_suffix)
+    ]
+
+
+def _report_resend(message: str) -> None:
+    logger.warning(message)
+    warnings.warn(message, stacklevel=3)
+
+
+def send_command_preserving_history(
+    api: IntegrationTestAPI,
+    command: str,
+    args: list[str] | None = None,
+    *,
+    max_sends: int = 3,
+    timeout: float = 10,
+) -> None:
+    """Send a command without clearing histories, resending only on proven uplink loss.
+
+    A send that gets no OpCodeDispatched back is resent up to ``max_sends`` times.
+    A resend is accepted only when the board's ApidManager reports an uplink
+    sequence-count gap equal to the number of lost sends, so a reboot or a board
+    that heard the command and went silent still fails.
+
+    Note on event filtering: ``sequences/startup.seq:1`` (and
+    ``sequences/throttle_amateurs.seq:2``) explicitly filter
+    ``ComCcsdsLora.apidManager.UnexpectedSequenceCount`` (ID 570462208). Bench
+    integration runs format the filesystem first so ``/seq/startup.bin`` is absent
+    and the event is unfiltered; on a board with ``startup.bin`` active, any LoRa
+    resend fails loudly because the gap event is filtered rather than silently passing.
+    """
+    cmd_args = [] if args is None else args
+    opcode = api.translate_command_name(command)
+    for send in range(1, max_sends + 1):
+        sent_at = api.get_event_test_history().size()
+        try:
+            api.send_and_assert_command(command, cmd_args, timeout=timeout)
+        except AssertionError:
+            dispatched = [
+                e
+                for e in _events_since(api, sent_at, _DISPATCHED_EVENT)
+                if e.args[0].val == opcode
+            ]
+            if dispatched or send == max_sends:
+                raise
+            _report_resend(
+                f"{command} {cmd_args}: no OpCodeDispatched for send {send}, resending"
+            )
+            continue
+        if send > 1:
+            # The gap must be exactly the frames this helper lost. A reboot restarts the
+            # board's count and a frame the board heard leaves none, so neither passes.
+            gaps = [
+                e
+                for e in _events_since(api, sent_at, _UPLINK_GAP_EVENT)
+                if (e.args[0].val - e.args[1].val) % _SEQUENCE_COUNT_MODULUS == send - 1
+            ]
+            assert gaps, (
+                f"{command}: send {send} was answered but the board reported no uplink gap of"
+                f" {send - 1} frame(s), so the earlier sends were not all lost on the link"
+            )
+            _report_resend(
+                f"{command}: uplink frame loss confirmed by {gaps[0].get_str()}"
+            )
+        return
+
+
+def get_current_mode(api: IntegrationTestAPI) -> str:
+    """Query ModeManager.GET_CURRENT_MODE and return the reported mode string."""
+    api.clear_histories()
+    proves_send_and_assert_command(api, f"{MODE_MANAGER}.GET_CURRENT_MODE")
+    result: EventData = api.assert_event(
+        f"{MODE_MANAGER}.CurrentModeReading", timeout=5
+    )
+    return str(result.args[0].val)
+
+
+def get_safe_mode_reason(api: IntegrationTestAPI) -> str:
+    """Query ModeManager.GET_SAFE_MODE_REASON and return the reported reason string."""
+    api.clear_histories()
+    proves_send_and_assert_command(api, f"{MODE_MANAGER}.GET_SAFE_MODE_REASON")
+    result: EventData = api.assert_event(
+        f"{MODE_MANAGER}.CurrentSafeModeReasonReading", timeout=5
+    )
+    return str(result.args[0].val)
+
+
+def ensure_normal_mode(api: IntegrationTestAPI) -> None:
+    """Exit SAFE_MODE to NORMAL if ModeManager is currently in SAFE_MODE."""
+    if get_current_mode(api) == MODE_SAFE_MODE:
+        proves_send_and_assert_command(
+            api,
+            f"{MODE_MANAGER}.EXIT_SAFE_MODE",
+            events=[f"{MODE_MANAGER}.ExitingSafeMode"],
+        )
+
+
+def reset_and_await_boot(
+    api: IntegrationTestAPI,
+    kind: str = "WARM_RESET",
+    timeout: float = 20,
+) -> int:
+    """Clear histories, command ResetManager.<kind>, wait for FrameworkVersion, return start=0."""
+    api.clear_histories()
+    api.send_command(f"{RESET_MANAGER}.{kind}")
+    api.assert_event(f"{VERSION}.FrameworkVersion", start=0, timeout=timeout)
+    return 0
+
+
+def assert_uplink_chunk(api: IntegrationTestAPI) -> None:
+    """Fail fast on an uplink chunk size the board would silently drop."""
+    chunk = api.pipeline.files.uplinker.chunk
+    assert chunk <= MAX_UPLINK_CHUNK, (
+        f"file-uplink chunk size {chunk} > {MAX_UPLINK_CHUNK}: "
+        f"pass --file-uplink-chunk-size {MAX_UPLINK_CHUNK} to pytest"
+    )
+
+
+def onboard_crc(api: IntegrationTestAPI, dest: str, timeout: float = 120) -> int | None:
+    """Return the board-computed CRC32 of ``dest``, or None on failure."""
+    api.send_command(f"{FILE_MANAGER}.CalculateCrc", [dest])
+    evt = api.await_event(f"{FILE_MANAGER}.CalculateCrcSucceeded", timeout=timeout)
+    if evt is None:
+        return None
+    return evt.args[1].val
+
+
+def uplink_uart(api: IntegrationTestAPI, local: str, dest: str, timeout: float) -> bool:
+    """Uplink a temp copy of ``local`` (the GDS uplinker deletes its source) and wait for IDLE."""
+    with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tmp:
+        staged = tmp.name
+    shutil.copyfile(local, staged)
+    uplinker = api.pipeline.files.uplinker
+    uplinker.enqueue(staged, dest)
+    deadline = time.time() + timeout
+    time.sleep(1)
+    while time.time() < deadline and uplinker.state != FileStates.IDLE:
+        time.sleep(1)
+    return uplinker.state == FileStates.IDLE
+
+
+def apply_uart_only_repeater(api: IntegrationTestAPI) -> None:
+    """Downlink over UART only. The parameter is RAM-only, so re-apply after every reboot."""
+    # [uart, lora, sband]; array arguments are passed as a JSON string.
+    api.send_command(
+        "ReferenceDeployment.downlinkRepeater.CHANNEL_ENABLED_PRM_SET",
+        ['["ENABLED", "DISABLED", "DISABLED"]'],
+    )
+    time.sleep(1)
+
+
+def restore_default_repeater(api: IntegrationTestAPI) -> None:
+    """Restore downlinkRepeater.CHANNEL_ENABLED to its FPP default (LoRa only)."""
+    # [uart, lora, sband]; matches BufferRepeaterDefaults.fpp.
+    api.send_command(
+        "ReferenceDeployment.downlinkRepeater.CHANNEL_ENABLED_PRM_SET",
+        ['["DISABLED", "ENABLED", "DISABLED"]'],
+    )
+    time.sleep(1)

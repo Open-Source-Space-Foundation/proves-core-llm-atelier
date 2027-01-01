@@ -6,12 +6,11 @@ Pytest configuration for integration tests.
 
 import csv
 import os
-import random
 import threading
 import time
 
 import pytest
-from common import FIB_BACKOFF, cmdDispatch, set_radio_recover_fn
+from common import cmdDispatch, fib_backoff_sleep, set_radio_recover_fn
 from fprime_gds.common.testing_fw.api import IntegrationTestAPI
 
 # After TRANSMIT is first enabled the satellite flushes the event backlog that
@@ -50,7 +49,8 @@ def pytest_collection_modifyitems(
     1. With --bare-flight-controller-board, skip tests whose markers require add-on
        hardware (face, antenna, battery, or the JP6 watchdog jumper).
        --with-watchdog-jumper keeps the watchdog-jumper tests.
-    2. With --with-radio, move the RTC tests to the end of the collection. The
+    2. Without --with-camera, skip tests marked requires_camera.
+    3. With --with-radio, move the RTC tests to the end of the collection. The
        RTC tests mutate the system clock (TIME_SET to -12 h from now) and the
        teardown resets it to current UTC.  Running them last prevents the
        temporary clock change from racing with the test that immediately follows
@@ -71,6 +71,15 @@ def pytest_collection_modifyitems(
                     pytest.mark.skip(
                         reason="bare flight control board: requires "
                         + "; ".join(needed)
+                    )
+                )
+
+    if not config.getoption("--with-camera", default=False):
+        for item in items:
+            if item.get_closest_marker("requires_camera") is not None:
+                item.add_marker(
+                    pytest.mark.skip(
+                        reason="needs a camera payload: pass --with-camera"
                     )
                 )
 
@@ -110,6 +119,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
         help="Skip tests that require add-on hardware (face, antenna, battery, or "
         "the JP6 watchdog jumper) so the suite can run on a bare flight control board.",
+    )
+    parser.addoption(
+        "--with-camera",
+        action="store_true",
+        default=False,
+        help="Run the tests that need a camera payload (requires_camera). The native_sim "
+        "board and bare benches have none, so they are skipped by default.",
     )
     parser.addoption(
         "--with-watchdog-jumper",
@@ -267,8 +283,7 @@ def _establish_radio_link(fprime_test_api: IntegrationTestAPI) -> None:
         except Exception:
             if time.time() >= deadline:
                 raise
-            base = FIB_BACKOFF[min(attempt, len(FIB_BACKOFF) - 1)]
-            time.sleep(base * random.uniform(0.5, 1.5))
+            fib_backoff_sleep(attempt)
             attempt += 1
 
 

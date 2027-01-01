@@ -154,14 +154,53 @@ void DetumbleManagerTester ::testCooldownWaitsForCoilsOff() {
     this->enableAndCoolDown(0);
     this->runAt(50);   // pulse starts
     this->runAt(390);  // pulse ends, X+ stop fails (1)
-    this->runAt(410);  // COOLDOWN, retry fails (2)
+    this->runAt(410);  // COOLDOWN, retry fails (2); settling timer must not start yet
     this->runAt(430);  // retry fails (3)
-    this->runAt(450);  // retry succeeds; cooldown may end now
+    this->runAt(450);  // retry succeeds; coils are off, settling timer starts now
     ASSERT_from_xPlusStart_SIZE(1);
     ASSERT_TLM_State(this->tlmHistory_State->size() - 1, DetumbleState::COOLDOWN);
-    this->runAt(470);  // SENSING_ANGULAR_VELOCITY starts the next pulse
-    this->runAt(490);
+    this->runAt(470);  // 20 ms elapsed (== COOLDOWN_DURATION, not >): still settling in COOLDOWN
+    ASSERT_from_xPlusStart_SIZE(1);
+    ASSERT_TLM_State(this->tlmHistory_State->size() - 1, DetumbleState::COOLDOWN);
+    this->runAt(490);  // 40 ms > COOLDOWN_DURATION: exits COOLDOWN to SENSING_ANGULAR_VELOCITY
+    ASSERT_from_xPlusStart_SIZE(1);
+    ASSERT_TLM_State(this->tlmHistory_State->size() - 1, DetumbleState::COOLDOWN);
+    this->runAt(510);  // SENSING_ANGULAR_VELOCITY starts the next pulse
+    ASSERT_TLM_State(this->tlmHistory_State->size() - 1, DetumbleState::SENSING_ANGULAR_VELOCITY);
     ASSERT_from_xPlusStop_SIZE(4);
+    ASSERT_from_xPlusStart_SIZE(2);
+}
+
+void DetumbleManagerTester ::testCooldownSettlingStartsAfterCoilsOff() {
+    this->paramSet_COOLDOWN_DURATION(Fw::TimeIntervalValue(0, 100000), Fw::ParamValid::VALID);
+    this->paramSend_COOLDOWN_DURATION(0, 0);
+    this->m_rate_deg_sec = HYSTERESIS_RATE_DEG_SEC;
+    this->m_stop_failures[MagnetorquerCoil::X_PLUS] = 6;  // 120 ms of stop retries (> 100 ms COOLDOWN_DURATION)
+
+    this->sendCmd_SET_MODE(0, 0, DetumbleMode::AUTO);
+    this->runAt(0);
+    this->runAt(120);  // initial cooldown ends (> 100 ms)
+    this->runAt(140);  // pulse starts
+    ASSERT_from_xPlusStart_SIZE(1);
+
+    // Pulse ends at 480 ms (> 320 ms), X+ stop fails at 480, 500, 520, 540, 560, 580 ms, succeeds at 600 ms
+    this->runAt(480);
+    for (U32 ms = 500; ms <= 600; ms += 20) {
+        this->runAt(ms);
+    }
+    ASSERT_from_xPlusStop_SIZE(7);
+    ASSERT_from_xPlusStart_SIZE(1);
+
+    // Full 100 ms settling must elapse after 600 ms: at 700 ms (100 ms elapsed) still COOLDOWN
+    for (U32 ms = 620; ms <= 700; ms += 20) {
+        this->runAt(ms);
+        ASSERT_from_xPlusStart_SIZE(1);
+        ASSERT_TLM_State(this->tlmHistory_State->size() - 1, DetumbleState::COOLDOWN);
+    }
+    this->runAt(720);  // 120 ms > 100 ms: exits COOLDOWN
+    ASSERT_from_xPlusStart_SIZE(1);
+    this->runAt(740);  // SENSING_ANGULAR_VELOCITY starts the next pulse
+    ASSERT_TLM_State(this->tlmHistory_State->size() - 1, DetumbleState::SENSING_ANGULAR_VELOCITY);
     ASSERT_from_xPlusStart_SIZE(2);
 }
 
@@ -187,9 +226,13 @@ void DetumbleManagerTester ::testMissedReadRestartsSampleSet() {
     this->runAt(90);
     this->m_field_read_failures = 1;
     this->runAt(110);  // read fails: the two samples are dropped
-    for (U32 ms = 130; ms <= 210; ms += 20) {
+    ASSERT_EVENTS_MagneticFieldRetrievalFailed_SIZE(1);
+    for (U32 ms = 130; ms <= 190; ms += 20) {
         this->runAt(ms);
     }
+    // Only four fresh samples so far (130..190 ms); without emptySampleSet(), the fifth would have fired at 170 ms
+    ASSERT_from_xPlusStart_SIZE(0);
+    this->runAt(210);  // fifth fresh sample completes the evenly spaced set
     ASSERT_from_xPlusStart_SIZE(1);
     ASSERT_TLM_TimeBetweenMagneticFieldReadings_SIZE(1);
     ASSERT_TLM_TimeBetweenMagneticFieldReadings(0, Fw::TimeIntervalValue(0, 20000));
@@ -320,6 +363,11 @@ Components::SystemMode DetumbleManagerTester ::from_getSystemMode_handler(FwInde
 }
 
 Drv::MagneticField DetumbleManagerTester ::from_magneticFieldGet_handler(FwIndexType portNum, Fw::Success& condition) {
+    if (this->m_field_read_failures > 0) {
+        this->m_field_read_failures--;
+        condition = Fw::Success::FAILURE;
+        return Drv::MagneticField();
+    }
     condition = Fw::Success::SUCCESS;
     const F64 x = this->m_field_x_gauss + this->m_field_slope_gauss_sec * static_cast<F64>(this->m_now_ms) / 1000.0;
     const Fw::Time now(EPOCH_SECONDS + this->m_now_ms / 1000, (this->m_now_ms % 1000) * 1000);

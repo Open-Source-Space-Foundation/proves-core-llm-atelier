@@ -1,17 +1,17 @@
 module Components {
-    @ Active component that handles camera-specific payload protocol processing and file saving
+    @ Passive component that handles camera-specific payload protocol processing and file saving
     @ Receives data from PayloadCom, parses image protocol, saves files
     passive component CameraHandler {
 
         # Commands
         @ Type in "snap" to capture an image
-        sync command TAKE_IMAGE()
+        guarded command TAKE_IMAGE()
 
         @ Camera Ping
-        sync command PING()
+        guarded command PING()
 
         @ Send command to camera via PayloadCom
-        sync command SEND_COMMAND(cmd: string)
+        guarded command SEND_COMMAND(cmd: string)
 
         # Events for command handling
         event CommandError(cmd: string) severity warning high format "Failed to send {} command"
@@ -38,6 +38,12 @@ module Components {
 
         event FileReadError() severity warning high format "File read error occurred during image transfer"
 
+        @ Emitted when a transfer receives no bytes for 5 s; the partial file is closed
+        event ImageTransferStalled(path: string, received: U32, expected: U32) severity warning high format "Image transfer stalled, closed {} at {}/{} bytes"
+
+        @ Emitted when an image header has bad tags or an image size of 0 or over MAX_IMAGE_SIZE
+        event InvalidImageHeader($size: U32) severity warning high format "Discarded invalid image header (size {})"
+
         # Telemetry for debugging image transfer state
         @ Number of bytes received so far in current image transfer
         telemetry BytesReceived: U32
@@ -62,7 +68,7 @@ module Components {
         output port commandOut: Drv.ByteStreamData
 
         @ Receives data from PayloadCom, handles image protocol parsing and file saving
-        sync input port dataIn: Drv.ByteStreamData
+        guarded input port dataIn: Drv.ByteStreamData
 
         ##############################################################################
         #### Uncomment the following examples to start customizing your component ####

@@ -42,6 +42,10 @@ class DetumbleManagerTester final : public DetumbleManagerGTestBase {
     //! COOLDOWN does not end, and no new pulse starts, while a coil may still be driving
     void testCooldownWaitsForCoilsOff();
 
+    //! COOLDOWN settling timer starts only after the last energized coil stops, even when stop retries exceed
+    //! COOLDOWN_DURATION
+    void testCooldownSettlingStartsAfterCoilsOff();
+
     //! A coil whose start fails is reported and stopped at the end of the pulse
     void testFailedStartIsReportedAndStopped();
 

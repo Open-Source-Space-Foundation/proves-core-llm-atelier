@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "include/reset_scratch_sim.h"
+
 #define RESET_SCRATCH_ENV "PROVES_SIM_RESET_SCRATCH"
 
 uint32_t reset_scratch_sim_host_get(void) {

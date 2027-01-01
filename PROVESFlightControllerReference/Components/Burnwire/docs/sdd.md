@@ -27,10 +27,10 @@ Add requirements in the chart below
 ## Port Descriptions
 Name | Type | Description |
 |----|---|---|
-|burnStop|`Fw::Signal`|Receive stop signal to stop the burnwire|
-|burnStart|`Fw::Signal`|Receive start signal to start burnwire|
-|gpioSet|`Drv::GpioWrite`|Control GPIO state to driver|
-|schedIn|[`Svc::Sched`]| run | Input | Synchronous | Receive periodic calls from rate group|
+|burnStop|`Fw::Signal`|Guarded input: stop the burnwire|
+|burnStart|`Fw::Signal`|Guarded input: start the burnwire|
+|gpioSet|`Drv::GpioWrite`|Output: control GPIO state to driver|
+|schedIn|`Svc::Sched`|Guarded input: periodic 1 Hz rate-group tick (shares one guard lock with commands and burnStart/burnStop)|
 
 
 ## Commands
