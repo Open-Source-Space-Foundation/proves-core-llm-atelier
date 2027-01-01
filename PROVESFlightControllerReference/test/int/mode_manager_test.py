@@ -641,4 +641,11 @@ def test_safe_16_unreadable_battery_enters_safe_mode(
             # Wait for a valid 1 Hz read tick so EXIT_SAFE_MODE below sees a healthy sensor
             # and cannot latch BatteryUnknownOverride(true).
             time.sleep(2)
-        ensure_normal_mode(fprime_test_api)
+        # Not ensure_normal_mode(): auto-recovery can win the race here, and its missing
+        # ExitingSafeMode event would raise and mask the test's own failure.
+        if get_current_mode(fprime_test_api) != MODE_NORMAL:
+            proves_send_and_assert_command(
+                fprime_test_api, f"{component}.EXIT_SAFE_MODE"
+            )
+            if get_current_mode(fprime_test_api) != MODE_NORMAL:
+                logger.warning("Cleanup: still not in NORMAL after EXIT_SAFE_MODE")

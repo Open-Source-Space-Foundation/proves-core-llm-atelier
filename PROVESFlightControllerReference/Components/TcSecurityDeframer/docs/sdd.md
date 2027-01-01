@@ -27,7 +27,7 @@ Primary data path connections:
 - TcSecurityDeframer.dataReturnOut -> TcDeframer.dataReturnIn
 - SpacePacketDeframer.dataReturnOut -> TcSecurityDeframer.dataReturnIn
 - rateGroupStorage.RateGroupMemberOut[n] -> TcSecurityDeframer.run (one slot per instance)
-- resetManager.prepareForReboot[n] / watchdog.prepareForReboot[n] -> TcSecurityDeframer.prepareForReboot (one index per instance)
+- resetManager.persistReplayCounter[n] / watchdog.prepareForReboot[n] -> TcSecurityDeframer.prepareForReboot (one index per instance)
 
 ## Class Diagram
 
