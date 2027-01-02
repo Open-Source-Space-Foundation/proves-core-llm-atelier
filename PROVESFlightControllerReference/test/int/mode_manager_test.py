@@ -13,11 +13,14 @@ SafeModeReason Test Coverage:
 | EXTERNAL_REQUEST | 4     | N/A                      | Internal port only                       |
 | LORA             | 5     | N/A                      | Internal port only                       |
 | COMMAND_LOSS     | 6     | test_safe_09             | Automated (slow, reboot)                 |
+| BATTERY_UNKNOWN  | 7     | test_safe_16             | Automated (native_sim only)              |
 
 Retired manual stubs (permanently skipped, superseded by automated tests):
 - test_safe_05/06 (voltage control) -> test_safe_12 + ModeManagerTester UTs
 - test_safe_07 (unintended reboot)  -> fault_reboot_test.py
 - test_safe_08 (clean reboot)       -> reset_manager_test.py
+
+test_safe_16 fails the INA219 reads on native_sim to drive BATTERY_UNKNOWN and the ground override.
 
 Note on LoRa resend verification: _trigger_param delegates to
 common.send_command_preserving_history, which verifies resends using
@@ -25,12 +28,13 @@ apidManager.UnexpectedSequenceCount. sequences/startup.seq:1 filters that event
 on LoRa (ID 570462208), so bench runs rely on format_filesystem removing
 /seq/startup.bin beforehand; if startup.bin is active, a LoRa resend fails loudly.
 
-SafeModeReason enum values: NONE=0, LOW_BATTERY=1, SYSTEM_FAULT=2, GROUND_COMMAND=3, EXTERNAL_REQUEST=4, LORA=5, COMMAND_LOSS=6
+SafeModeReason enum values: NONE=0, LOW_BATTERY=1, SYSTEM_FAULT=2, GROUND_COMMAND=3, EXTERNAL_REQUEST=4, LORA=5, COMMAND_LOSS=6, BATTERY_UNKNOWN=7
 Mode enum values: SAFE_MODE=1, NORMAL=2
 """
 
 import json
 import logging
+import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -67,6 +71,7 @@ SAFE_MODE_REASON_GROUND_COMMAND = "GROUND_COMMAND"
 SAFE_MODE_REASON_EXTERNAL_REQUEST = "EXTERNAL_REQUEST"
 SAFE_MODE_REASON_LORA = "LORA"
 SAFE_MODE_REASON_COMMAND_LOSS = "COMMAND_LOSS"
+SAFE_MODE_REASON_BATTERY_UNKNOWN = "BATTERY_UNKNOWN"
 
 # COMM_LOSS_TIME default value in days (matches ModeManager.fpp: 3*60*60*24 seconds)
 COMM_LOSS_TIME_DAYS = 3
@@ -567,3 +572,80 @@ def test_safe_15_exit_safe_mode_powers_faces_not_payloads(
     assert after_exit == expected, (
         f"EXIT_SAFE_MODE should power the faces and leave payloads off, got {after_exit}"
     )
+
+
+# The native_sim sensor files sit next to the flight clock file (sim/README.md, "Script the sensors").
+_flight_clock_file = os.environ.get("PROVES_FLIGHT_CLOCK_FILE")
+SIM_RUN_DIR = os.path.dirname(_flight_clock_file) if _flight_clock_file else None
+
+
+def _write_sim_sensor(name: str, line: str):
+    """Replace a native_sim sensor file atomically, so the sim never reads half a line."""
+    staging = os.path.join(SIM_RUN_DIR, f".{name}")
+    with open(staging, "w", encoding="utf-8") as f:
+        f.write(f"{line}\n")
+    os.replace(staging, os.path.join(SIM_RUN_DIR, name))
+
+
+@pytest.mark.skipif(
+    SIM_RUN_DIR is None, reason="Needs native_sim to fail the INA219 reads"
+)
+def test_safe_16_unreadable_battery_enters_safe_mode(
+    fprime_test_api: IntegrationTestAPI, start_gds, restore_mode_parameters
+):
+    """
+    Failed battery reads put the board in BATTERY_UNKNOWN safe mode after the debounce. A ground
+    EXIT_SAFE_MODE overrides the dead sensor so it stays NORMAL, and a good read ends the override.
+    """
+    debounce_s = 2
+    _set_param(fprime_test_api, "SafeModeDebounceSeconds", str(debounce_s))
+    sensor = "ina219_sys.txt"
+    sensor_path = os.path.join(SIM_RUN_DIR, sensor)
+    try:
+        fprime_test_api.clear_histories()
+        _write_sim_sensor(sensor, "fetch-error")
+        entry = fprime_test_api.assert_event(
+            f"{component}.AutoSafeModeEntry", timeout=15
+        )
+        assert str(entry.args[0].val) == SAFE_MODE_REASON_BATTERY_UNKNOWN
+        assert get_current_mode(fprime_test_api) == MODE_SAFE_MODE
+
+        proves_send_and_assert_command(fprime_test_api, f"{component}.EXIT_SAFE_MODE")
+        # A retry clears histories before re-sending EXIT_SAFE_MODE, and a second send in NORMAL
+        # is an OK no-op that does not re-emit the one-shot BatteryUnknownOverride event; fall back
+        # to BatteryUnknownOverride telemetry if a retry dropped the event.
+        override = fprime_test_api.await_event(
+            f"{component}.BatteryUnknownOverride", start=0, timeout=5
+        )
+        if override is not None:
+            assert override.args[0].val is True
+        else:
+            override_tlm = fprime_test_api.assert_telemetry(
+                f"{component}.BatteryUnknownOverride", value=True, start=0, timeout=35
+            )
+            assert override_tlm.get_val() is True
+        fprime_test_api.clear_histories()
+        time.sleep(debounce_s + 2)
+        fprime_test_api.assert_event_count(0, f"{component}.AutoSafeModeEntry")
+        assert get_current_mode(fprime_test_api) == MODE_NORMAL
+
+        fprime_test_api.clear_histories()
+        os.remove(sensor_path)
+        cleared = fprime_test_api.assert_event(
+            f"{component}.BatteryUnknownOverride", timeout=5
+        )
+        assert cleared.args[0].val is False
+    finally:
+        if os.path.exists(sensor_path):
+            os.remove(sensor_path)
+            # Wait for a valid 1 Hz read tick so EXIT_SAFE_MODE below sees a healthy sensor
+            # and cannot latch BatteryUnknownOverride(true).
+            time.sleep(2)
+        # Not ensure_normal_mode(): auto-recovery can win the race here, and its missing
+        # ExitingSafeMode event would raise and mask the test's own failure.
+        if get_current_mode(fprime_test_api) != MODE_NORMAL:
+            proves_send_and_assert_command(
+                fprime_test_api, f"{component}.EXIT_SAFE_MODE"
+            )
+            if get_current_mode(fprime_test_api) != MODE_NORMAL:
+                logger.warning("Cleanup: still not in NORMAL after EXIT_SAFE_MODE")

@@ -17,8 +17,8 @@ module Update {
     }
 
     module StackSizes {
-        constant updater = 4 * 1024 # Minimal stack size, not much processing
-        constant worker  = 4 * 1024 # Minimal stack size, not much processing
+        constant updater = DefaultTaskStackSize # Minimal stack size, not much processing
+        constant worker  = DefaultTaskStackSize # Minimal stack size, not much processing
     }
 
     module Priorities {

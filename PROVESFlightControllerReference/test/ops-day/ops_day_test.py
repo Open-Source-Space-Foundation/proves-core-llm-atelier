@@ -265,8 +265,9 @@ def test_d8_sequence_validates_runs_and_refuses_a_second_run(
         if e.get_template().get_full_name() == f"{cmd_seq}.CS_CommandComplete"
     ]
     assert len(completed) == 3
-    assert round(completed[1] - completed[0]) == 2
-    assert round(completed[2] - completed[1]) == 1
+    # The sequencer checks its relative waits on the 1 Hz tick, so a wait of N s ends N to N + 1 s later
+    assert 1.9 <= completed[1] - completed[0] <= 3.1
+    assert 0.9 <= completed[2] - completed[1] <= 2.1
 
 
 @pytest.mark.expect_warnings(

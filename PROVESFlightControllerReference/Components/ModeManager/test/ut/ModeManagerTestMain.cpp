@@ -156,6 +156,56 @@ TEST(Voltage, FailedReadDoesNotAutoRecover) {
     tester.testFailedVoltageReadDoesNotAutoRecover();
 }
 
+TEST(BatteryUnknown, FailedReadsEnterAndRecover) {
+    Components::ModeManagerTester tester;
+    tester.testFailedReadsEnterBatteryUnknown();
+}
+
+TEST(BatteryUnknown, GroundExitOverridesDeadSensor) {
+    Components::ModeManagerTester tester;
+    tester.testGroundExitOverridesDeadSensor();
+}
+
+TEST(BatteryUnknown, OverrideSurvivesReboot) {
+    Components::ModeManagerTester tester(true);
+    tester.testBatteryUnknownOverrideSurvivesReboot();
+}
+
+TEST(BatteryUnknown, OldStateFilePaddingSetsNoOverride) {
+    Components::ModeManagerTester tester(true);
+    tester.testOldStateFilePaddingSetsNoOverride();
+}
+
+TEST(BatteryUnknown, RestoredAfterReboot) {
+    Components::ModeManagerTester tester(true);
+    tester.testBatteryUnknownRestoredAfterReboot();
+}
+
+TEST(BatteryUnknown, OverrideClearPreservesCleanShutdown) {
+    Components::ModeManagerTester tester;
+    tester.testBatteryUnknownOverrideClearPreservesCleanShutdown();
+}
+
+TEST(BatteryUnknown, PreFirstTickExitAfterRebootLatchesOverride) {
+    Components::ModeManagerTester tester(true);
+    tester.testPreFirstTickExitAfterBatteryUnknownRebootLatchesOverride();
+}
+
+TEST(BatteryUnknown, SingleFailedTickInOtherSafeModeDoesNotLatchOverride) {
+    Components::ModeManagerTester tester;
+    tester.testSingleFailedTickInOtherSafeModeDoesNotLatchOverride();
+}
+
+TEST(BatteryUnknown, ZeroVoltageWithFailureEntersBatteryUnknown) {
+    Components::ModeManagerTester tester;
+    tester.testZeroVoltageWithFailureEntersBatteryUnknown();
+}
+
+TEST(BatteryUnknown, OverrideSurvivesUnintendedReboot) {
+    Components::ModeManagerTester tester(true);
+    tester.testBatteryUnknownOverrideSurvivesUnintendedReboot();
+}
+
 TEST(Parameters, DefaultsMatchFpp) {
     Components::ModeManagerTester tester;
     tester.testDefaultModeParametersMatchFpp();

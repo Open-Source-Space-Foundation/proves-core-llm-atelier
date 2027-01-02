@@ -125,6 +125,12 @@ class ModeManager : public ModeManagerComponentBase {
     //! Save persistent state to file
     void saveState();
 
+    //! Write persistent state to file, zero-initializing padding and preserving m_cleanShutdown
+    void writeState(const char* openOp, const char* writeOp);
+
+    //! Update m_batteryUnknownOverride, emit event and immediate telemetry, and optionally persist
+    void setBatteryUnknownOverride(bool enabled, bool persist);
+
     //! Fall back to the default state (NORMAL, count 0, reason NONE) when persisted state is missing or unusable
     void useDefaultState();
 
@@ -180,13 +186,19 @@ class ModeManager : public ModeManagerComponentBase {
     //! System mode enumeration
     enum class SystemMode : U8 { SAFE_MODE = 1, NORMAL = 2 };
 
+    //! Result of the most recent voltage read
+    enum class VoltageReadStatus : U8 { NONE, VALID, FAILED };
+
     //! Persistent state structure
     struct PersistentState {
-        U8 mode;                 //!< Current mode (SystemMode)
-        U32 safeModeEntryCount;  //!< Number of times safe mode entered
-        U8 safeModeReason;       //!< Reason for safe mode entry (SafeModeReason)
-        U8 cleanShutdown;        //!< Clean shutdown flag (1 = clean, 0 = unclean)
+        U8 mode;                    //!< Current mode (SystemMode)
+        U32 safeModeEntryCount;     //!< Number of times safe mode entered
+        U8 safeModeReason;          //!< Reason for safe mode entry (SafeModeReason)
+        U8 cleanShutdown;           //!< Clean shutdown flag (1 = clean, 0 = unclean)
+        U8 batteryUnknownOverride;  //!< Ground override for failed battery reads (1 = override active, 0 = inactive)
     };
+    // The override byte sits in what was tail padding, so state files written before it still load
+    static_assert(sizeof(PersistentState) == 12, "PersistentState size must not change");
 
     // ----------------------------------------------------------------------
     // Private member variables
@@ -202,7 +214,11 @@ class ModeManager : public ModeManagerComponentBase {
     U32 m_commandLossCounter;      //!< Value of runCounter when last command was received
     bool m_commandLossDebounce;    //!< Prevents re-triggering safe mode entry while command loss persists
 
-    U32 m_voltageReadFailures;  //!< Ticks since boot whose voltage read failed (telemetered)
+    bool m_cleanShutdown;                 //!< Preserves cleanShutdown=1 across writes after prepareForReboot
+    VoltageReadStatus m_lastVoltageRead;  //!< Result of the most recent voltage read (NONE before first tick)
+    U32 m_voltageUnknownCounter;          //!< Consecutive NORMAL ticks whose voltage read failed
+    bool m_batteryUnknownOverride;        //!< Ground override: failed reads do not enter BATTERY_UNKNOWN
+    U32 m_voltageReadFailures;            //!< Ticks since boot whose voltage read failed (telemetered)
 
     // ----------------------------------------------------------------------
     // Constants

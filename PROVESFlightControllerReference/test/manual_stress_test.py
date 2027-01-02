@@ -440,7 +440,8 @@ def test_safe_mode_reason(api: IntegrationTestAPI):
     print("TEST: Safe Mode Reason Tracking")
     print("=" * 50)
     print("SafeModeReason: NONE=0, LOW_BATTERY=1, SYSTEM_FAULT=2,")
-    print("                GROUND_COMMAND=3, EXTERNAL_REQUEST=4, LORA=5")
+    print("                GROUND_COMMAND=3, EXTERNAL_REQUEST=4, LORA=5,")
+    print("                COMMAND_LOSS=6, BATTERY_UNKNOWN=7")
 
     # Enter safe mode via command
     print("\n1. Entering safe mode via FORCE_SAFE_MODE...")

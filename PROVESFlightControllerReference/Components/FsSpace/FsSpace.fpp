@@ -12,6 +12,12 @@ module Components {
         @ Total disk space telemetry channel
         telemetry TotalSpace: FwSizeType
 
+        @ The free-space read failed, so FreeSpace and TotalSpace still hold the last good values
+        event FreeSpaceReadFailed(path: string size 80, status: Os.FileSystemStatus) \
+            severity warning low \
+            format "Free-space read of {} failed: {}" \
+            throttle 1
+
         sync input port run: Svc.Sched
 
         ###############################################################################
@@ -22,6 +28,12 @@ module Components {
 
         @ Port for sending telemetry channels to downlink
         telemetry port tlmOut
+
+        @ Port for sending events to downlink
+        event port logOut
+
+        @ Port for sending textual representation of events
+        text event port logTextOut
 
     }
 }

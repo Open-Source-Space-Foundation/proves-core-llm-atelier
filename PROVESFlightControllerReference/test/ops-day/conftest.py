@@ -17,6 +17,7 @@ ALWAYS_EXPECTED = {
     "ComCcsdsLora.comQueue.QueueOverflow",
     "ReferenceDeployment.rateGroup50Hz.RateGroupCycleSlip",
     "ReferenceDeployment.rateGroup10Hz.RateGroupCycleSlip",
+    "ReferenceDeployment.rateGroupStorage.RateGroupCycleSlip",
 }
 
 

@@ -21,6 +21,7 @@ module Components {
         EXTERNAL_REQUEST = 4 @< Entered via external component request
         LORA = 5 @< Entered due to LoRa communication timeout or fault
         COMMAND_LOSS = 6 @< Entered due to loss of contact with ground
+        BATTERY_UNKNOWN = 7 @< Entered because the battery voltage could not be read
     }
 
     @ Port for notifying about mode changes
@@ -83,7 +84,7 @@ module Components {
         @ Ports to turn off LoadSwitch instances (6 face switches + 2 payload switches)
         output port loadSwitchTurnOff: [8] Fw.Signal
 
-        @ Port to get system voltage from INA219 manager; a FAILURE reading skips the low-battery check
+        @ Port to get system voltage from INA219 manager; FAILURE readings skip low-battery checks and debounce BATTERY_UNKNOWN
         output port voltageGet: Drv.VoltageGet
 
         @ Port to stop the watchdog, triggering a hardware power cycle
@@ -140,7 +141,7 @@ module Components {
             severity warning low \
             format "State persistence {} failed with status {}"
 
-        @ Event emitted when automatically entering safe mode due to low voltage
+        @ Event emitted when automatically entering safe mode due to low or unreadable battery voltage
         event AutoSafeModeEntry(
             reason: SafeModeReason @< Reason for entering safe mode
             voltage: F32 @< Voltage that triggered the entry (0 if N/A)
@@ -210,6 +211,14 @@ module Components {
             format "Mode parameters invalid (entry={}V recovery={}V debounce={}s comm loss={}s) - defaults in use for the invalid group" \
             throttle 1
 
+        @ The ground left BATTERY_UNKNOWN safe mode while no valid battery read has been seen (enabled), or a read
+        @ succeeded again (disabled). While enabled, failed reads do not re-enter safe mode.
+        event BatteryUnknownOverride(
+            enabled: bool @< Whether failed reads are being ignored
+        ) \
+            severity warning low \
+            format "Battery-unknown override enabled: {}"
+
         # ----------------------------------------------------------------------
         # Telemetry
         # ----------------------------------------------------------------------
@@ -225,6 +234,9 @@ module Components {
 
         @ Ticks since boot whose system voltage read failed; the low-battery checks were skipped on those ticks
         telemetry VoltageReadFailures: U32
+
+        @ True while failed battery reads are ignored because the ground left BATTERY_UNKNOWN safe mode
+        telemetry BatteryUnknownOverride: bool
 
         # ----------------------------------------------------------------------
         # Parameters

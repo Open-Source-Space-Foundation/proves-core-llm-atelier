@@ -20,7 +20,7 @@ module ReferenceDeployment {
 
   module Default {
     constant QUEUE_SIZE = 10
-    constant STACK_SIZE = 4 * 1024 # Must match prj.conf thread stack size
+    constant STACK_SIZE = DefaultTaskStackSize
   }
 
   # ----------------------------------------------------------------------
@@ -42,6 +42,14 @@ module ReferenceDeployment {
     queue size Default.QUEUE_SIZE \
     stack size Default.STACK_SIZE \
     priority 3
+
+  @ Blocking file-system work. Priority sits below watchdog/CDH/comms (1-8) and file-transfer/prmDb tasks (9-10),
+  @ alongside Update.worker (14) and above FileHandling.fileManager (15), so a slow SD card slips this group instead
+  @ of the rate groups that stroke the watchdog.
+  instance rateGroupStorage: Svc.ActiveRateGroup base id 0x10004000 \
+    queue size Default.QUEUE_SIZE \
+    stack size Default.STACK_SIZE \
+    priority 14
 
   instance cmdSeq: Svc.CmdSequencer base id 0x10006000 \
     queue size Default.QUEUE_SIZE * 2 \

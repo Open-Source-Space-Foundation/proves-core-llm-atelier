@@ -27,6 +27,9 @@ constant CmdSplitterPorts = CmdDispatcherSequencePorts
 @ Number of static memory allocations
 constant StaticMemoryAllocations = 4
 
+@ Stack size in bytes for every F' task (must fit in Zephyr's CONFIG_DYNAMIC_THREAD_STACK_SIZE)
+constant DefaultTaskStackSize = 4 * 1024
+
 @ Used to ping active components
 constant HealthPingPorts = 25
 
